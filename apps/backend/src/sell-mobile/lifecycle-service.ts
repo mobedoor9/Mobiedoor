@@ -43,6 +43,10 @@ function getPhoneVerificationHmacSecret() {
   return secret && secret.length >= 32 ? secret : undefined;
 }
 
+export function isPhoneVerificationReady() {
+  return Boolean(getSellMobileSmsProvider() && getPhoneVerificationHmacSecret());
+}
+
 function hashPhoneCode(code: string, salt: string, secret: string) {
   return createHmac("sha256", secret).update(`${salt}:${code}`).digest("hex");
 }

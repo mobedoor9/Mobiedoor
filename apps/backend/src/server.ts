@@ -15,7 +15,7 @@ import { cleanupExpiredSessions, createSessionInTransaction, destroySession, has
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
-import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
+import { CloudinarySellMobileEvidenceStorageProvider, configureSellMobileEvidenceStorageProvider, configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
 import { HttpAiMarketValuationProvider, configureAiMarketValuationProvider } from "./sell-mobile/ai-market-valuation.js";
 
@@ -28,8 +28,15 @@ app.use((_request, response, next) => {
   next();
 });
 const port = config.port;
-if (config.isProduction && config.msg91AuthKey && config.msg91OtpTemplateId) {
+if (!config.isTest && config.msg91AuthKey && config.msg91OtpTemplateId) {
   configureSellMobileSmsProvider(new Msg91SellMobileSmsProvider(config.msg91AuthKey, config.msg91OtpTemplateId));
+}
+if (!config.isTest && config.cloudinaryCloudName && config.cloudinaryApiKey && config.cloudinaryApiSecret) {
+  configureSellMobileEvidenceStorageProvider(new CloudinarySellMobileEvidenceStorageProvider(
+    config.cloudinaryCloudName,
+    config.cloudinaryApiKey,
+    config.cloudinaryApiSecret,
+  ));
 }
 if (config.sellMobileAiEndpoint && config.sellMobileAiApiKey && config.sellMobileAiModel) {
   configureAiMarketValuationProvider(new HttpAiMarketValuationProvider(

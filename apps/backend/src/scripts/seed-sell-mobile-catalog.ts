@@ -154,17 +154,23 @@ async function main() {
     }
   }
   for (const [code, name, state] of supportedCities) {
-    await prisma.sellMobileCity.upsert({
+    const city = await prisma.sellMobileCity.upsert({
       where: { code },
       create: { code, name, state, isActive: true },
       update: { name, state, isActive: true },
+      select: { id: true },
+    });
+    const pinCode = code === "HYD" ? "500001"
+      : code === "BLR" ? "560001"
+      : code === "CHE" ? "600001"
+      : code === "DEL" ? "110001"
+      : "400001";
+    await prisma.sellMobileServiceabilityPin.upsert({
+      where: { cityId_pinCode: { cityId: city.id, pinCode } },
+      create: { cityId: city.id, pinCode, isActive: true },
+      update: { isActive: true },
     });
   }
-  await prisma.sellMobileFeatureState.upsert({
-    where: { key: "global" },
-    create: { key: "global", customerJourneyEnabled: true, numericValuationEnabled: false },
-    update: { customerJourneyEnabled: true },
-  });
   await prisma.sellMobileQuestionnaireVersion.upsert({
     where: {
       questionnaireKey_scopeKey_version: {
@@ -198,7 +204,7 @@ async function main() {
     },
     update: {},
   });
-  console.log(`Sell Mobile local catalogue seed complete: ${upserted} brands, real models and variants, 5 cities and a published questionnaire.`);
+  console.log(`Sell Mobile local catalogue seed complete: ${upserted} brands, real models and variants, 5 cities, 5 active pickup pins and a published questionnaire. Journey enablement was left unchanged.`);
   await prisma.$disconnect();
 }
 

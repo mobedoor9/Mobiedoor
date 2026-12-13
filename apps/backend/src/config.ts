@@ -45,6 +45,7 @@ export function assertLocalDevelopmentDatabaseUrl(value: string) {
 
 const msg91AuthKey = process.env.MSG91_AUTH_KEY?.trim();
 const msg91OtpTemplateId = process.env.MSG91_OTP_TEMPLATE_ID?.trim();
+const sellMobileOtpHmacSecret = process.env.SELL_MOBILE_OTP_HMAC_SECRET?.trim();
 const aiMarketValuationEndpoint = process.env.SELL_MOBILE_AI_ENDPOINT?.trim();
 const aiMarketValuationApiKey = process.env.SELL_MOBILE_AI_API_KEY?.trim();
 const aiMarketValuationModel = process.env.SELL_MOBILE_AI_MODEL?.trim();
@@ -54,6 +55,16 @@ if (Boolean(aiMarketValuationEndpoint) !== Boolean(aiMarketValuationApiKey) ||
 }
 if (Boolean(msg91AuthKey) !== Boolean(msg91OtpTemplateId)) {
   throw new Error("MSG91_AUTH_KEY and MSG91_OTP_TEMPLATE_ID must be configured together.");
+}
+const cloudinaryCloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+const cloudinaryApiKey = process.env.CLOUDINARY_API_KEY?.trim();
+const cloudinaryApiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+if (Boolean(cloudinaryCloudName) !== Boolean(cloudinaryApiKey) ||
+    Boolean(cloudinaryCloudName) !== Boolean(cloudinaryApiSecret)) {
+  throw new Error("CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET must be configured together.");
+}
+if (sellMobileOtpHmacSecret && sellMobileOtpHmacSecret.length < 32) {
+  throw new Error("SELL_MOBILE_OTP_HMAC_SECRET must be at least 32 characters.");
 }
 const databaseUrl = isProduction ? required("DATABASE_URL") : process.env.DATABASE_URL;
 const frontendUrl = isProduction ? required("FRONTEND_URL") : (process.env.FRONTEND_URL ?? "http://localhost:5173");
@@ -71,18 +82,20 @@ if (isProduction && databaseUrl && !databaseUrl.startsWith("mysql://")) {
 
 export const config = {
   isProduction,
+  isTest: nodeEnv === "test",
   deploymentEnvironment,
   msg91AuthKey,
   msg91OtpTemplateId,
+  sellMobileOtpHmacSecret,
   databaseUrl,
   frontendUrl: parsedFrontendUrl,
   frontendOrigins,
   port: parsePort(process.env.PORT),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   initialSetupSecret: process.env.INITIAL_SETUP_SECRET?.trim(),
-  cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
-  cloudinaryApiKey: process.env.CLOUDINARY_API_KEY?.trim(),
-  cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET?.trim(),
+  cloudinaryCloudName,
+  cloudinaryApiKey,
+  cloudinaryApiSecret,
   sellMobileAiEndpoint: aiMarketValuationEndpoint,
   sellMobileAiApiKey: aiMarketValuationApiKey,
   sellMobileAiModel: aiMarketValuationModel,

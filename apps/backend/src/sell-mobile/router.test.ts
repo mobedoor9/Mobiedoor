@@ -41,12 +41,39 @@ const adminSession = {
   },
 };
 
+function pngHeader(width: number, height: number) {
+  const image = Buffer.alloc(33);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(image);
+  image.writeUInt32BE(13, 8);
+  image.write("IHDR", 12, "ascii");
+  image.writeUInt32BE(width, 16);
+  image.writeUInt32BE(height, 20);
+  image[24] = 8;
+  image[25] = 6;
+  return image;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   configureSellMobileSmsProvider(undefined);
   configureSellMobileEvidenceStorageProvider(undefined);
 });
+
+function configureReadyJourney() {
+  vi.stubEnv("SELL_MOBILE_OTP_HMAC_SECRET", "a".repeat(32));
+  configureSellMobileSmsProvider({ name: "test-sms", sendVerification: vi.fn() });
+  configureSellMobileEvidenceStorageProvider({
+    name: "test-private-evidence",
+    upload: vi.fn(),
+    getTemporaryAccessUrl: vi.fn(),
+  });
+  vi.spyOn(prisma.sellMobileBrand, "count").mockResolvedValue(1);
+  vi.spyOn(prisma.sellMobileVariant, "count").mockResolvedValue(1);
+  vi.spyOn(prisma.sellMobileCity, "count").mockResolvedValue(1);
+  vi.spyOn(prisma.sellMobileServiceabilityPin, "count").mockResolvedValue(1);
+  vi.spyOn(prisma.sellMobileQuestionnaireVersion, "count").mockResolvedValue(1);
+}
 
 describe("Sell Mobile API isolation and privacy", () => {
   beforeEach(() => {
@@ -74,7 +101,28 @@ describe("Sell Mobile API isolation and privacy", () => {
     expect(response.body.error.code).toBe("SELL_MOBILE_DISABLED");
   });
 
+  it("keeps public journey routes disabled when readiness disappears after enablement", async () => {
+    vi.stubEnv("SELL_MOBILE_OTP_HMAC_SECRET", "");
+    vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
+      key: "global",
+      customerJourneyEnabled: true,
+      numericValuationEnabled: false,
+      updatedAt: new Date(),
+    });
+    const listBrands = vi.spyOn(catalog, "listBrands");
+
+    const response = await request(app).get("/sell-mobile/brands");
+
+    expect(response.status).toBe(503);
+    expect(response.body.error).toEqual({
+      code: "SELL_MOBILE_DISABLED",
+      message: "Sell Mobile is not currently available.",
+    });
+    expect(listBrands).not.toHaveBeenCalled();
+  });
+
   it("returns an explicit database error rather than an empty brand catalogue", async () => {
+    configureReadyJourney();
     vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
       key: "global",
       customerJourneyEnabled: true,
@@ -95,6 +143,7 @@ describe("Sell Mobile API isolation and privacy", () => {
   });
 
   it("returns an empty catalogue only when the database query succeeds with no brands", async () => {
+    configureReadyJourney();
     vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
       key: "global",
       customerJourneyEnabled: true,
@@ -134,6 +183,7 @@ describe("Sell Mobile API isolation and privacy", () => {
   });
 
   it("returns a manual quote with no invented or source-specific price data", async () => {
+    configureReadyJourney();
     vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
       key: "global",
       customerJourneyEnabled: true,
@@ -201,6 +251,7 @@ describe("Sell Mobile API isolation and privacy", () => {
   });
 
   it("returns an explicit serviceability result for an unconfigured city PIN", async () => {
+    configureReadyJourney();
     vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
       key: "global",
       customerJourneyEnabled: true,
@@ -239,7 +290,7 @@ describe("Sell Mobile API isolation and privacy", () => {
     }));
   });
 
-  it("keeps phone verification honestly disabled when no SMS provider is configured", async () => {
+  it("reports phone verification as unavailable when no SMS provider is configured", async () => {
     vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
       key: "global",
       customerJourneyEnabled: true,
@@ -270,6 +321,122 @@ describe("Sell Mobile API isolation and privacy", () => {
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe("SELL_MOBILE_NOT_READY");
     expect(updateFeatureState).not.toHaveBeenCalled();
+  });
+
+  it("allows feature enablement when SMS, evidence, catalogue, pins, and questionnaire are ready", async () => {
+    vi.stubEnv("SELL_MOBILE_OTP_HMAC_SECRET", "a".repeat(32));
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(adminSession as never);
+    configureSellMobileSmsProvider({ name: "test-sms", sendVerification: vi.fn() });
+    configureSellMobileEvidenceStorageProvider({
+      name: "test-private-evidence",
+      upload: vi.fn(),
+      getTemporaryAccessUrl: vi.fn(),
+    });
+    vi.spyOn(prisma.sellMobileBrand, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileVariant, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileCity, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileServiceabilityPin, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileQuestionnaireVersion, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileFeatureState, "upsert").mockResolvedValue({
+      key: "global",
+      customerJourneyEnabled: true,
+      numericValuationEnabled: false,
+      updatedAt: new Date(),
+    } as never);
+    vi.spyOn(prisma.sellMobileFeatureState, "findUnique").mockResolvedValue({
+      key: "global",
+      customerJourneyEnabled: true,
+      numericValuationEnabled: false,
+      updatedAt: new Date(),
+    } as never);
+
+    const response = await request(app)
+      .patch("/sell-mobile/admin/feature-state")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ customerJourneyEnabled: true });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.customerJourneyEnabled).toBe(true);
+  });
+
+  it("persists only evidence successfully stored by the private provider", async () => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(adminSession as never);
+    const requestLookup = vi.fn().mockResolvedValue({
+      id: "request-1",
+      status: "IN_PROGRESS",
+      assigneeId: "staff-1",
+      quote: { session: { variantId: "variant-1", cityId: "city-1", questionnaireVersion: { definition: {} } } },
+      inspection: null,
+    });
+    const createEvidence = vi.fn().mockResolvedValue({
+      id: "evidence-1",
+      kind: "SCREEN",
+      createdAt: new Date(),
+    });
+    const transaction = {
+      sellMobileRequest: { findUnique: requestLookup },
+      sellMobileInspectionEvidence: { create: createEvidence },
+    } as never;
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction));
+    const upload = vi.fn().mockResolvedValue({ storageKey: "private/request-1/screen|png" });
+    configureSellMobileEvidenceStorageProvider({
+      name: "test-private-evidence",
+      upload,
+      getTemporaryAccessUrl: vi.fn(),
+    });
+
+    const response = await request(app)
+      .post("/sell-mobile/admin/requests/request-1/evidence")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .field("kind", "SCREEN")
+      .attach("image", pngHeader(200, 200), { filename: "screen.png", contentType: "image/png" });
+
+    expect(response.status).toBe(201);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(createEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        requestId: "request-1",
+        uploadedById: "admin-1",
+        storageKey: "private/request-1/screen|png",
+        provider: "test-private-evidence",
+        kind: "SCREEN",
+      }),
+    }));
+  });
+
+  it("does not create evidence metadata when private storage fails", async () => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(adminSession as never);
+    const requestLookup = vi.fn().mockResolvedValue({
+      id: "request-1",
+      status: "IN_PROGRESS",
+      assigneeId: "staff-1",
+      quote: { session: { variantId: "variant-1", cityId: "city-1", questionnaireVersion: { definition: {} } } },
+      inspection: null,
+    });
+    const createEvidence = vi.fn();
+    const transaction = {
+      sellMobileRequest: { findUnique: requestLookup },
+      sellMobileInspectionEvidence: { create: createEvidence },
+    } as never;
+    const transact = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction));
+    const upload = vi.fn().mockRejectedValue(new Error("storage unavailable"));
+    configureSellMobileEvidenceStorageProvider({
+      name: "test-private-evidence",
+      upload,
+      getTemporaryAccessUrl: vi.fn(),
+    });
+
+    const response = await request(app)
+      .post("/sell-mobile/admin/requests/request-1/evidence")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .field("kind", "SCREEN")
+      .attach("image", pngHeader(200, 200), { filename: "screen.png", contentType: "image/png" });
+
+    expect(response.status).toBe(502);
+    expect(response.body.error.code).toBe("EVIDENCE_STORAGE_FAILED");
+    expect(upload).toHaveBeenCalledOnce();
+    expect(transact).toHaveBeenCalledOnce();
+    expect(createEvidence).not.toHaveBeenCalled();
   });
 
   it("keeps an existing customer's request history reachable after the new-request journey is disabled", async () => {

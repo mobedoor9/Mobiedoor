@@ -138,6 +138,39 @@ function runCorsPreflightScenario(
 }
 
 describe("public API security and contracts", () => {
+  it("configures the real Sell Mobile providers during development startup", () => {
+    const environment = { ...process.env };
+    Object.assign(environment, {
+      NODE_ENV: "development",
+      FRONTEND_URL: "http://localhost:5173",
+      PORT: "4000",
+      TRUST_PROXY: "0",
+      MSG91_AUTH_KEY: "test-auth-key",
+      MSG91_OTP_TEMPLATE_ID: "test-template-id",
+      SELL_MOBILE_OTP_HMAC_SECRET: "a".repeat(32),
+      CLOUDINARY_CLOUD_NAME: "test-cloud",
+      CLOUDINARY_API_KEY: "test-key",
+      CLOUDINARY_API_SECRET: "test-secret",
+      DOTENV_CONFIG_PATH: join(tmpdir(), `mobiedoor-provider-bootstrap-${process.pid}.env`),
+    });
+    const script = `
+      import assert from "node:assert/strict";
+      const { config } = await import("./src/config.ts");
+      assert.equal(config.isTest, false);
+      process.env.NODE_ENV = "test";
+      await import("./src/server.ts");
+      const providers = await import("./src/sell-mobile/provider-adapters.ts");
+      assert.equal(providers.getSellMobileSmsProvider()?.name, "msg91");
+      assert.equal(providers.getSellMobileEvidenceStorageProvider()?.name, "cloudinary-private");
+    `;
+
+    expect(() => execFileSync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", script],
+      { cwd: fileURLToPath(new URL("../", import.meta.url)), env: environment, stdio: "pipe" },
+    )).not.toThrow();
+  });
+
   it("allows credentialed Production preflights from all approved origins and rejects untrusted origins", () => {
     runCorsPreflightScenario(
       "https://www.mobedoor.com",

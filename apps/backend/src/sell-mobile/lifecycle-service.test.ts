@@ -13,13 +13,14 @@ import {
   recordHandover,
   recordInspection,
 } from "./lifecycle-service.js";
-import { configureSellMobileSmsProvider } from "./provider-adapters.js";
+import { configureSellMobileEvidenceStorageProvider, configureSellMobileSmsProvider } from "./provider-adapters.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
   configureSellMobileSmsProvider(undefined);
+  configureSellMobileEvidenceStorageProvider(undefined);
 });
 
 describe("Sell Mobile lifecycle safeguards", () => {
@@ -47,6 +48,23 @@ describe("Sell Mobile lifecycle safeguards", () => {
       status: 409,
     });
     expect(databaseLookup).not.toHaveBeenCalled();
+  });
+
+  it("allows the customer journey only when every readiness dependency is present", async () => {
+    vi.stubEnv("SELL_MOBILE_OTP_HMAC_SECRET", "a".repeat(32));
+    configureSellMobileSmsProvider({ name: "test-sms", sendVerification: vi.fn() });
+    configureSellMobileEvidenceStorageProvider({
+      name: "test-private-evidence",
+      upload: vi.fn(),
+      getTemporaryAccessUrl: vi.fn(),
+    });
+    vi.spyOn(prisma.sellMobileBrand, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileVariant, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileCity, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileServiceabilityPin, "count").mockResolvedValue(1);
+    vi.spyOn(prisma.sellMobileQuestionnaireVersion, "count").mockResolvedValue(1);
+
+    await expect(assertCustomerJourneyReady()).resolves.toBeUndefined();
   });
 
   it("does not retain an IMEI using an unkeyed hash when its dedicated key is missing", async () => {

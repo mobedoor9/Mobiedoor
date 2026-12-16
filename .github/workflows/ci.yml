@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - 'feature/**'
+      - 'fix/**'
       - develop
       - testing
       - main
@@ -61,6 +62,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Generate Prisma Client
+        run: npm run db:generate
 
       - name: Run backend unit tests
         run: npm run test --workspace @mobiedoor/backend

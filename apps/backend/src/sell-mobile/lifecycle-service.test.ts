@@ -38,8 +38,6 @@ describe("Sell Mobile lifecycle safeguards", () => {
   });
 
   it("does not enable the customer journey without secure evidence storage", async () => {
-    vi.stubEnv("SELL_MOBILE_OTP_HMAC_SECRET", "a".repeat(32));
-    configureSellMobileSmsProvider({ name: "test-sms", sendVerification: vi.fn() });
     const databaseLookup = vi.spyOn(prisma.sellMobileBrand, "count");
 
     await expect(assertCustomerJourneyReady()).rejects.toMatchObject({

@@ -2,6 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronRight, ImageOff, Search, ShieldCheck, Smartphone } from "lucide-react";
+import { apiRequest } from "../../api-client";
+import {
+  AUTH_USER_QUERY_KEY,
+  resolveAuthQueryState,
+} from "../../auth-reliability";
 import { sellMobileApi } from "./api";
 import { sellMobileErrorPresentation, sellMobileQueryRetry, sellMobileQueryRetryDelay } from "./reliability";
 import type { SellMobileQuote, SellingRequestInput } from "./types";
@@ -155,6 +160,12 @@ export function QuoteResult({
 function formatRupees(amountInPaise: number) {
   return `₹${(amountInPaise / 100).toLocaleString("en-IN")}`;
 }
+type SellMobileAuthUser = {
+  id: string;
+  name: string;
+  email: string;
+  role: "FOUNDER" | "ADMIN" | "STAFF" | "CUSTOMER";
+};
 
 export default function SellMobilePage() {
   const [journeyStep, setJourneyStep] = useState(1);
@@ -171,10 +182,6 @@ export default function SellMobilePage() {
   const [customerName, setCustomerName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [email, setEmail] = useState("");
-  const [verificationCode, setVerificationCode] = useState("");
-  const [phoneVerificationId, setPhoneVerificationId] = useState("");
-  const [phoneVerificationPhoneNumber, setPhoneVerificationPhoneNumber] = useState("");
-  const [verifiedPhoneNumber, setVerifiedPhoneNumber] = useState("");
   const [pinCode, setPinCode] = useState("");
   const [addressLine1, setAddressLine1] = useState("");
   const [addressLine2, setAddressLine2] = useState("");
@@ -184,6 +191,18 @@ export default function SellMobilePage() {
   const [isServiceable, setIsServiceable] = useState(false);
   const [consent, setConsent] = useState(false);
   const requestKey = useRef<{ fingerprint: string; value: string } | null>(null);
+  const authUserQuery = useQuery({
+    queryKey: AUTH_USER_QUERY_KEY,
+    queryFn: ({ signal }) =>
+      apiRequest<SellMobileAuthUser>("/auth/me", { signal }).then(result => result.data),
+    retry: false,
+  });
+
+  const authState = resolveAuthQueryState(authUserQuery);
+
+  const isCustomerAuthenticated =
+    authState.status === "authenticated" &&
+    authState.user.role === "CUSTOMER";
 
   const featureState = useQuery({
     queryKey: ["sell-mobile", "state"],
@@ -251,24 +270,6 @@ export default function SellMobilePage() {
       setRequestResult({ id: result.id, status: result.status });
     },
   });
-  const phoneVerificationMutation = useMutation({
-    mutationFn: sellMobileApi.startPhoneVerification,
-    onSuccess: (result, variables) => {
-      if (variables.phoneNumber !== phoneNumber) return;
-      setPhoneVerificationId(result.id);
-      setPhoneVerificationPhoneNumber(variables.phoneNumber);
-      setVerifiedPhoneNumber("");
-      setVerificationCode("");
-    },
-  });
-  const confirmPhoneVerificationMutation = useMutation({
-    mutationFn: ({ id, code }: { id: string; code: string }) => sellMobileApi.confirmPhoneVerification(id, code),
-    onSuccess: (result, variables) => {
-      if (result.status === "VERIFIED" && result.id === variables.id && result.id === phoneVerificationId) {
-        setVerifiedPhoneNumber(phoneVerificationPhoneNumber);
-      }
-    },
-  });
   const serviceabilityMutation = useMutation({
     mutationFn: sellMobileApi.checkServiceability,
     onSuccess: (result, variables) => {
@@ -300,14 +301,12 @@ export default function SellMobilePage() {
 
   function submitRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!quote || !consent || !phoneVerificationId || phoneVerificationPhoneNumber !== phoneNumber ||
-        verifiedPhoneNumber !== phoneNumber || !isServiceable) return;
+    if (!isCustomerAuthenticated || !quote || !consent || !isServiceable) return;
     const input: SellingRequestInput = {
       quoteId: quote.id,
       customerName,
       phoneNumber,
       ...(email.trim() ? { email: email.trim() } : {}),
-      phoneVerificationId,
       cityId,
       pinCode,
       addressLine1,
@@ -321,14 +320,6 @@ export default function SellMobilePage() {
       requestKey.current = { fingerprint, value: newIdempotencyKey() };
     }
     requestMutation.mutate({ input, key: requestKey.current.value });
-  }
-
-  function changePhoneNumber(value: string) {
-    setPhoneNumber(value);
-    setPhoneVerificationId("");
-    setPhoneVerificationPhoneNumber("");
-    setVerifiedPhoneNumber("");
-    setVerificationCode("");
   }
 
   function checkServiceability(event: FormEvent<HTMLFormElement>) {
@@ -604,33 +595,28 @@ export default function SellMobilePage() {
 
       {quote && <section className="sell-mobile-form" aria-labelledby="sell-mobile-request-title">
         <fieldset>
-          <legend id="sell-mobile-request-title">Verify your contact details</legend>
-          <p>Your number must be verified before a pickup request can be submitted. We will not mark it verified unless the configured verification provider confirms the code.</p>
-          <p>Sign in before submission so your private request history is linked to your account. <Link to="/login">Sign in</Link></p>
+          <legend id="sell-mobile-request-title">Your contact details</legend>
+          {authState.status === "loading" && <p role="status">Checking your sign-in session...</p>}
+          {authState.status === "unauthenticated" && (
+            <p><Link to="/login">Sign in</Link> or <Link to="/register">Create an account</Link> to submit a selling request.</p>
+          )}
+          {authState.status === "unavailable" && (
+            <div role="alert">
+              <p>Your sign-in session could not be checked.</p>
+              <button type="button" className="sell-mobile-secondary-button" onClick={() => void authUserQuery.refetch()}>
+                Retry session check
+              </button>
+            </div>
+          )}
+          {authState.status === "authenticated" && !isCustomerAuthenticated && (
+            <p role="alert">A customer account is required to submit a selling request. Please sign in with a customer account.</p>
+          )}
+          {isCustomerAuthenticated && <p role="status">You are signed in with a customer account.</p>}
           <label>Name<input value={customerName} onChange={event => setCustomerName(event.target.value)} required minLength={2} maxLength={100} /></label>
           <label>
             Mobile number
-            <input type="tel" inputMode="tel" autoComplete="tel" value={phoneNumber} onChange={event => changePhoneNumber(event.target.value)} required minLength={7} maxLength={25} />
+            <input type="tel" inputMode="tel" autoComplete="tel" value={phoneNumber} onChange={event => setPhoneNumber(event.target.value)} required minLength={7} maxLength={25} />
           </label>
-          {verifiedPhoneNumber === phoneNumber && phoneNumber && <p className="sell-mobile-success" role="status">Mobile number verified.</p>}
-          {verifiedPhoneNumber !== phoneNumber && <button className="sell-mobile-secondary-button" type="button"
-            disabled={!phoneNumber || phoneVerificationMutation.isPending}
-            onClick={() => phoneVerificationMutation.mutate({ phoneNumber })}>
-            {phoneVerificationMutation.isPending ? "Requesting code…" : "Send verification code"}
-          </button>}
-          {phoneVerificationMutation.isError && <p role="alert">{errorMessage(phoneVerificationMutation.error)}</p>}
-          {phoneVerificationId && phoneVerificationPhoneNumber === phoneNumber &&
-            verifiedPhoneNumber !== phoneNumber && phoneVerificationMutation.data?.status === "PENDING" &&
-            <form className="sell-mobile-inline-form" onSubmit={event => {
-              event.preventDefault();
-              confirmPhoneVerificationMutation.mutate({ id: phoneVerificationId, code: verificationCode });
-            }}>
-              <label>Verification code<input value={verificationCode} onChange={event => setVerificationCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" minLength={4} maxLength={10} required /></label>
-              <button className="sell-mobile-secondary-button" type="submit" disabled={confirmPhoneVerificationMutation.isPending || !verificationCode}>
-                {confirmPhoneVerificationMutation.isPending ? "Checking…" : "Verify number"}
-              </button>
-              {confirmPhoneVerificationMutation.isError && <p role="alert">{errorMessage(confirmPhoneVerificationMutation.error)}</p>}
-            </form>}
           <label>Email (optional)<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} maxLength={254} /></label>
         </fieldset>
 
@@ -670,7 +656,7 @@ export default function SellMobilePage() {
             </label>
           </fieldset>
           <button className="sell-mobile-button" type="submit"
-            disabled={!consent || verifiedPhoneNumber !== phoneNumber || !isServiceable || !addressLine1 || !pickupDate || !pickupSlot || requestMutation.isPending}>
+            disabled={!isCustomerAuthenticated || !consent || !isServiceable || !addressLine1 || !pickupDate || !pickupSlot || requestMutation.isPending}>
             {requestMutation.isPending ? "Submitting…" : "Submit selling request"}
           </button>
           {requestMutation.isError && <p role="alert">{errorMessage(requestMutation.error)} <Link to="/login">Sign in</Link> if you have not already.</p>}

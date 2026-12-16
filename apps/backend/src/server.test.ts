@@ -399,10 +399,19 @@ describe("public API security and contracts", () => {
   });
 
   it("returns a published-product collection envelope", async () => {
-    const response = await request(app).get("/products?limit=1");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ data: expect.any(Array), meta: expect.objectContaining({ page: 1, limit: 1 }) });
-    expect(response.headers["cache-control"]).toBe("public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+    const originalTransaction = prisma.$transaction;
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], 0] as never);
+
+    try {
+      const response = await request(app).get("/products?limit=1");
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ data: expect.any(Array), meta: expect.objectContaining({ page: 1, limit: 1 }) });
+      expect(response.headers["cache-control"]).toBe("public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+      expect(transaction).toHaveBeenCalledOnce();
+    } finally {
+      transaction.mockRestore();
+      Object.defineProperty(prisma, "$transaction", { configurable: true, writable: true, value: originalTransaction });
+    }
   });
 
   it("caches successful individual products but not missing products", async () => {
@@ -439,9 +448,18 @@ describe("public API security and contracts", () => {
   });
 
   it("returns categories as an array envelope", async () => {
-    const response = await request(app).get("/categories");
-    expect(response.status).toBe(200);
-    expect(response.body.data).toEqual(expect.any(Array));
+    const originalTransaction = prisma.$transaction;
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], []] as never);
+
+    try {
+      const response = await request(app).get("/categories");
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual(expect.any(Array));
+      expect(transaction).toHaveBeenCalledOnce();
+    } finally {
+      transaction.mockRestore();
+      Object.defineProperty(prisma, "$transaction", { configurable: true, writable: true, value: originalTransaction });
+    }
   });
 
   it("classifies transient Prisma read failures and avoids exposing database details", async () => {

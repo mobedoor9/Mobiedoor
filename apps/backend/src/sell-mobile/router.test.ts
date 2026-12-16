@@ -258,7 +258,7 @@ describe("Sell Mobile API isolation and privacy", () => {
     expect(JSON.stringify(response.body)).not.toMatch(/\b\d{6}\b/);
   });
 
-  it("does not enable Sell Mobile before private evidence storage and OTP providers are configured", async () => {
+  it("does not enable Sell Mobile before private evidence storage is configured", async () => {
     vi.spyOn(prisma.session, "findUnique").mockResolvedValue(adminSession as never);
     const updateFeatureState = vi.spyOn(prisma.sellMobileFeatureState, "upsert");
 

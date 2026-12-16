@@ -67,12 +67,12 @@ describe("Sell Mobile input schemas", () => {
     }).success).toBe(false);
   });
 
-  it("requires complete pickup, consent, phone verification, and serviceability data", () => {
+  it("requires complete pickup, consent, and serviceability data without requiring OTP", () => {
     const request = {
       quoteId: "quote-1",
       customerName: "Test Seller",
       phoneNumber: "+919999999999",
-      phoneVerificationId: "verification-1",
+
       cityId: "city-1",
       pinCode: "500001",
       addressLine1: "12 Example Road",
@@ -81,6 +81,10 @@ describe("Sell Mobile input schemas", () => {
       consent: true,
     };
     expect(sellingRequestCreateSchema.safeParse(request).success).toBe(true);
+    expect(sellingRequestCreateSchema.safeParse({
+      ...request,
+      phoneVerificationId: "legacy-verification-1",
+    }).success).toBe(true);
     expect(sellingRequestCreateSchema.safeParse({ ...request, consent: false }).success).toBe(false);
     expect(sellingRequestCreateSchema.safeParse({ ...request, pinCode: "5000" }).success).toBe(false);
     expect(sellingRequestCreateSchema.safeParse({ ...request, injected: "not allowed" }).success).toBe(false);

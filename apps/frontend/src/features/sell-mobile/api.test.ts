@@ -89,7 +89,6 @@ describe("Sell Mobile API client", () => {
       quoteId: "quote-1",
       customerName: "Seller Example",
       phoneNumber: "+919999999999",
-      phoneVerificationId: "verification-1",
       cityId: "city-1",
       pinCode: "560001",
       addressLine1: "Example road, building 1",
@@ -102,6 +101,7 @@ describe("Sell Mobile API client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0][0])).toContain("/sell-mobile/requests");
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Idempotency-Key")).toBe("request-key-123456");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).not.toHaveProperty("phoneVerificationId");
     expect(String(fetchMock.mock.calls[1][0])).toContain("/sell-mobile/admin/requests?status=NEW");
   });
 

@@ -79,6 +79,8 @@ describe("public API security and contracts", () => {
 
     expect(response.status).toBe(204);
     expect(response.headers["cache-control"]).toBe("private, no-store");
+    expect(response.headers["access-control-allow-origin"]).toBe(config.frontendUrl);
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
   });
 
   it("allows the equivalent loopback frontend origin without allowing arbitrary origins", async () => {
@@ -103,6 +105,22 @@ describe("public API security and contracts", () => {
 
     expect(rejected.status).toBe(403);
     expect(rejected.body.error.code).toBe("ORIGIN_NOT_ALLOWED");
+  });
+
+  it("rejects state-changing requests without an Origin header in production", async () => {
+    const originalProductionMode = config.isProduction;
+    config.isProduction = true;
+
+    try {
+      const response = await request(app)
+        .post("/auth/login")
+        .send({ email: "customer@example.test", password: "customer-password-2026!" });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe("ORIGIN_REQUIRED");
+    } finally {
+      config.isProduction = originalProductionMode;
+    }
   });
 
   it("adds no-store cache protection to API error responses", async () => {
@@ -276,10 +294,19 @@ describe("public API security and contracts", () => {
   });
 
   it("returns a published-product collection envelope", async () => {
-    const response = await request(app).get("/products?limit=1");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ data: expect.any(Array), meta: expect.objectContaining({ page: 1, limit: 1 }) });
-    expect(response.headers["cache-control"]).toBe("public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+    const originalTransaction = prisma.$transaction;
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], 0] as never);
+
+    try {
+      const response = await request(app).get("/products?limit=1");
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ data: expect.any(Array), meta: expect.objectContaining({ page: 1, limit: 1 }) });
+      expect(response.headers["cache-control"]).toBe("public, max-age=30, s-maxage=60, stale-while-revalidate=300");
+      expect(transaction).toHaveBeenCalledOnce();
+    } finally {
+      transaction.mockRestore();
+      Object.defineProperty(prisma, "$transaction", { configurable: true, writable: true, value: originalTransaction });
+    }
   });
 
   it("caches successful individual products but not missing products", async () => {
@@ -316,9 +343,18 @@ describe("public API security and contracts", () => {
   });
 
   it("returns categories as an array envelope", async () => {
-    const response = await request(app).get("/categories");
-    expect(response.status).toBe(200);
-    expect(response.body.data).toEqual(expect.any(Array));
+    const originalTransaction = prisma.$transaction;
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], []] as never);
+
+    try {
+      const response = await request(app).get("/categories");
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual(expect.any(Array));
+      expect(transaction).toHaveBeenCalledOnce();
+    } finally {
+      transaction.mockRestore();
+      Object.defineProperty(prisma, "$transaction", { configurable: true, writable: true, value: originalTransaction });
+    }
   });
 
   it("classifies transient Prisma read failures and avoids exposing database details", async () => {
@@ -649,6 +685,71 @@ describe("public API security and contracts", () => {
       expect(lookup).not.toHaveBeenCalled();
     } finally {
       lookup.mockRestore();
+    }
+  });
+
+  it.each([
+    ["valid", 1],
+    ["expired", 1],
+    ["revoked", 0],
+  ])("logs out a %s session and clears its cookie", async (sessionState, deletedCount) => {
+    const token = `${sessionState}-logout-session-token`;
+    const deleteSession = vi.spyOn(prisma.session, "deleteMany").mockResolvedValue({ count: deletedCount } as never);
+    try {
+      const response = await request(app)
+        .post("/auth/logout")
+        .set("Origin", config.frontendUrl)
+        .set("Cookie", `mobiedoor_session=${token}`);
+
+      expect(response.status).toBe(204);
+      expect(deleteSession).toHaveBeenCalledWith({
+        where: { tokenHash: createHash("sha256").update(token).digest("hex") },
+      });
+      expect(response.headers["set-cookie"]?.[0]).toContain("mobiedoor_session=;");
+      expect(response.headers["set-cookie"]?.[0]).toContain("HttpOnly");
+      expect(response.headers["set-cookie"]?.[0]).toContain("Path=/");
+      expect(response.headers["set-cookie"]?.[0]).toContain("SameSite=Lax");
+      expect(response.headers["set-cookie"]?.[0]).toContain("Max-Age=0");
+    } finally {
+      deleteSession.mockRestore();
+    }
+  });
+
+  it("deletes only the presented session and preserves another session", async () => {
+    const token = "current-logout-session-token";
+    const independentToken = "independent-session-token";
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const independentTokenHash = createHash("sha256").update(independentToken).digest("hex");
+    const deleteSession = vi.spyOn(prisma.session, "deleteMany").mockResolvedValue({ count: 1 } as never);
+    try {
+      const response = await request(app)
+        .post("/auth/logout")
+        .set("Origin", config.frontendUrl)
+        .set("Cookie", `mobiedoor_session=${token}`);
+
+      expect(response.status).toBe(204);
+      expect(deleteSession).toHaveBeenCalledOnce();
+      expect(deleteSession).toHaveBeenCalledWith({ where: { tokenHash } });
+      expect(deleteSession).not.toHaveBeenCalledWith({ where: { tokenHash: independentTokenHash } });
+    } finally {
+      deleteSession.mockRestore();
+    }
+  });
+
+  it("does not clear the cookie when session invalidation fails", async () => {
+    const deleteSession = vi.spyOn(prisma.session, "deleteMany").mockRejectedValue(
+      new Prisma.PrismaClientInitializationError("Connection unavailable", "6.19.3", "P1001"),
+    );
+    try {
+      const response = await request(app)
+        .post("/auth/logout")
+        .set("Origin", config.frontendUrl)
+        .set("Cookie", "mobiedoor_session=logout-session-token");
+
+      expect(response.status).toBe(503);
+      expect(response.headers["set-cookie"]).toBeUndefined();
+    } finally {
+      deleteSession.mockRestore();
     }
   });
 

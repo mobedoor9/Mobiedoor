@@ -15,8 +15,9 @@ import { cleanupExpiredSessions, createSessionInTransaction, destroySession, has
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
-import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
+import { configureSellMobileEvidenceStorageProvider, configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
+import { CloudinarySellMobileEvidenceStorageProvider } from "./sell-mobile/cloudinary-evidence-storage.js";
 import { HttpAiMarketValuationProvider, configureAiMarketValuationProvider } from "./sell-mobile/ai-market-valuation.js";
 
 const app = express();
@@ -37,6 +38,14 @@ if (config.sellMobileAiEndpoint && config.sellMobileAiApiKey && config.sellMobil
     config.sellMobileAiApiKey,
     config.sellMobileAiModel,
   ));
+}
+if (config.cloudinaryCloudName && config.cloudinaryApiKey && config.cloudinaryApiSecret) {
+  configureSellMobileEvidenceStorageProvider(new CloudinarySellMobileEvidenceStorageProvider({
+    cloudName: config.cloudinaryCloudName,
+    apiKey: config.cloudinaryApiKey,
+    apiSecret: config.cloudinaryApiSecret,
+    evidenceFolder: process.env.SELL_MOBILE_EVIDENCE_FOLDER,
+  }));
 }
 const MAX_PAGE_SIZE = 50;
 const MAX_DATABASE_PRICE_IN_PAISE = 2_147_483_647;

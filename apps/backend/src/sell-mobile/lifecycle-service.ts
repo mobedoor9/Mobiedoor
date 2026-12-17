@@ -632,9 +632,6 @@ export async function getInspectionEvidenceAccessUrl(actor: Actor, requestId: st
 }
 
 export async function assertCustomerJourneyReady() {
-  if (!getSellMobileSmsProvider() || !getPhoneVerificationHmacSecret()) {
-    throw new SellMobileError(409, "SELL_MOBILE_NOT_READY", "Configure a real SMS provider and secure OTP key before enabling customer requests.");
-  }
   if (!getSellMobileEvidenceStorageProvider()) {
     throw new SellMobileError(409, "SELL_MOBILE_NOT_READY", "Configure private inspection evidence storage before enabling customer requests.");
   }

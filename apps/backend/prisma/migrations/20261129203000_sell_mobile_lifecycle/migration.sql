@@ -1,32 +1,46 @@
 -- Additive Sell Mobile request lifecycle foundation. No existing records are removed.
-ALTER TABLE `sell_mobile_questionnaire_versions`
-    ADD COLUMN `scope_key` VARCHAR(220) NULL,
-    ADD COLUMN `model_id` VARCHAR(191) NULL,
-    ADD COLUMN `variant_id` VARCHAR(191) NULL,
-    ADD INDEX `sell_mobile_questionnaire_versions_model_id_status_version_idx` (`model_id`, `status`, `version`),
-    ADD INDEX `sell_mobile_questionnaire_versions_variant_id_status_version_idx` (`variant_id`, `status`, `version`);
+ALTER TABLE `sell_mobile_questionnaire_versions` ADD COLUMN `scope_key` VARCHAR(220) NULL;
+ALTER TABLE `sell_mobile_questionnaire_versions` ADD COLUMN `model_id` VARCHAR(191) NULL;
+ALTER TABLE `sell_mobile_questionnaire_versions` ADD COLUMN `variant_id` VARCHAR(191) NULL;
+
+CREATE INDEX `sell_mobile_questionnaire_versions_model_id_status_version_idx`
+ON `sell_mobile_questionnaire_versions` (`model_id`, `status`, `version`);
+
+CREATE INDEX `sell_mobile_questionnaire_versions_variant_id_status_version_idx`
+ON `sell_mobile_questionnaire_versions` (`variant_id`, `status`, `version`);
 
 UPDATE `sell_mobile_questionnaire_versions` SET `scope_key` = 'global' WHERE `scope_key` IS NULL;
 
 ALTER TABLE `sell_mobile_questionnaire_versions`
-    MODIFY COLUMN `scope_key` VARCHAR(220) NOT NULL,
-    DROP INDEX `sell_mobile_questionnaire_versions_questionnaire_key_version_key`,
-    ADD UNIQUE INDEX `sell_mobile_questionnaire_versions_questionnaire_key_scope_k_key` (`questionnaire_key`, `scope_key`, `version`);
+MODIFY COLUMN `scope_key` VARCHAR(220) NOT NULL;
 
-ALTER TABLE `sell_mobile_requests`
-    ADD COLUMN `customer_user_id` VARCHAR(191) NULL,
-    ADD COLUMN `assignee_id` VARCHAR(191) NULL,
-    ADD COLUMN `phone_verification_id` VARCHAR(191) NULL,
-    ADD COLUMN `serviceability_pin_id` VARCHAR(191) NULL,
-    ADD COLUMN `pin_code` VARCHAR(6) NULL,
-    ADD COLUMN `address_line_1` VARCHAR(200) NULL,
-    ADD COLUMN `address_line_2` VARCHAR(200) NULL,
-    ADD COLUMN `pickup_date` DATE NULL,
-    ADD COLUMN `pickup_slot` VARCHAR(40) NULL,
-    ADD UNIQUE INDEX `sell_mobile_requests_phone_verification_id_key` (`phone_verification_id`),
-    ADD INDEX `sell_mobile_requests_customer_user_id_created_at_idx` (`customer_user_id`, `created_at`),
-    ADD INDEX `sell_mobile_requests_assignee_id_status_created_at_idx` (`assignee_id`, `status`, `created_at`),
-    ADD INDEX `sell_mobile_requests_serviceability_pin_id_idx` (`serviceability_pin_id`);
+CREATE UNIQUE INDEX `sell_mobile_questionnaire_versions_questionnaire_key_scope_k_key`
+ON `sell_mobile_questionnaire_versions` (`questionnaire_key`, `scope_key`, `version`);
+
+ALTER TABLE `sell_mobile_questionnaire_versions`
+DROP INDEX `sell_mobile_questionnaire_versions_questionnaire_key_version_key`;
+
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `customer_user_id` VARCHAR(191) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `assignee_id` VARCHAR(191) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `phone_verification_id` VARCHAR(191) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `serviceability_pin_id` VARCHAR(191) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `pin_code` VARCHAR(6) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `address_line_1` VARCHAR(200) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `address_line_2` VARCHAR(200) NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `pickup_date` DATE NULL;
+ALTER TABLE `sell_mobile_requests` ADD COLUMN `pickup_slot` VARCHAR(40) NULL;
+
+CREATE UNIQUE INDEX `sell_mobile_requests_phone_verification_id_key`
+ON `sell_mobile_requests` (`phone_verification_id`);
+
+CREATE INDEX `sell_mobile_requests_customer_user_id_created_at_idx`
+ON `sell_mobile_requests` (`customer_user_id`, `created_at`);
+
+CREATE INDEX `sell_mobile_requests_assignee_id_status_created_at_idx`
+ON `sell_mobile_requests` (`assignee_id`, `status`, `created_at`);
+
+CREATE INDEX `sell_mobile_requests_serviceability_pin_id_idx`
+ON `sell_mobile_requests` (`serviceability_pin_id`);
 
 ALTER TABLE `sell_mobile_requests`
     MODIFY COLUMN `status` ENUM('NEW', 'IN_PROGRESS', 'INSPECTION_PENDING', 'OFFERED', 'ACCEPTED', 'DECLINED', 'PURCHASED', 'COMPLETED', 'CANCELLED') NOT NULL DEFAULT 'NEW';
@@ -190,9 +204,15 @@ CREATE TABLE `sell_mobile_pricing_policies` (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 ALTER TABLE `sell_mobile_requests`
-    ADD CONSTRAINT `sell_mobile_requests_customer_user_id_fkey` FOREIGN KEY (`customer_user_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_requests_assignee_id_fkey` FOREIGN KEY (`assignee_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_requests_phone_verification_id_fkey` FOREIGN KEY (`phone_verification_id`) REFERENCES `sell_mobile_phone_verifications`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_requests_customer_user_id_fkey` FOREIGN KEY (`customer_user_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_requests`
+    ADD CONSTRAINT `sell_mobile_requests_assignee_id_fkey` FOREIGN KEY (`assignee_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_requests`
+    ADD CONSTRAINT `sell_mobile_requests_phone_verification_id_fkey` FOREIGN KEY (`phone_verification_id`) REFERENCES `sell_mobile_phone_verifications`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_requests`
     ADD CONSTRAINT `sell_mobile_requests_serviceability_pin_id_fkey` FOREIGN KEY (`serviceability_pin_id`) REFERENCES `sell_mobile_serviceability_pins`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_serviceability_pins`
@@ -202,42 +222,70 @@ ALTER TABLE `sell_mobile_phone_verifications`
     ADD CONSTRAINT `sell_mobile_phone_verifications_user_id_fkey` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_inspections`
-    ADD CONSTRAINT `sell_mobile_inspections_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_inspections_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_inspections`
     ADD CONSTRAINT `sell_mobile_inspections_inspector_id_fkey` FOREIGN KEY (`inspector_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_inspection_evidence`
-    ADD CONSTRAINT `sell_mobile_inspection_evidence_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_inspection_evidence_inspection_id_fkey` FOREIGN KEY (`inspection_id`) REFERENCES `sell_mobile_inspections`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_inspection_evidence_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_inspection_evidence`
+    ADD CONSTRAINT `sell_mobile_inspection_evidence_inspection_id_fkey` FOREIGN KEY (`inspection_id`) REFERENCES `sell_mobile_inspections`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_inspection_evidence`
     ADD CONSTRAINT `sell_mobile_inspection_evidence_uploaded_by_id_fkey` FOREIGN KEY (`uploaded_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_request_offers`
-    ADD CONSTRAINT `sell_mobile_request_offers_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_request_offers_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_request_offers`
     ADD CONSTRAINT `sell_mobile_request_offers_created_by_id_fkey` FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_request_status_history`
-    ADD CONSTRAINT `sell_mobile_request_status_history_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_request_status_history_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_request_status_history`
     ADD CONSTRAINT `sell_mobile_request_status_history_actor_id_fkey` FOREIGN KEY (`actor_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_handovers`
-    ADD CONSTRAINT `sell_mobile_handovers_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_handovers_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_handovers`
     ADD CONSTRAINT `sell_mobile_handovers_recorded_by_id_fkey` FOREIGN KEY (`recorded_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_payments`
-    ADD CONSTRAINT `sell_mobile_payments_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_payments_request_id_fkey` FOREIGN KEY (`request_id`) REFERENCES `sell_mobile_requests`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_payments`
     ADD CONSTRAINT `sell_mobile_payments_recorded_by_id_fkey` FOREIGN KEY (`recorded_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_market_observations`
-    ADD CONSTRAINT `sell_mobile_market_observations_variant_id_fkey` FOREIGN KEY (`variant_id`) REFERENCES `sell_mobile_variants`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_market_observations_city_id_fkey` FOREIGN KEY (`city_id`) REFERENCES `sell_mobile_cities`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_market_observations_created_by_id_fkey` FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_market_observations_approved_by_id_fkey` FOREIGN KEY (`approved_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_market_observations_variant_id_fkey` FOREIGN KEY (`variant_id`) REFERENCES `sell_mobile_variants`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_market_observations`
+    ADD CONSTRAINT `sell_mobile_market_observations_city_id_fkey` FOREIGN KEY (`city_id`) REFERENCES `sell_mobile_cities`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_market_observations`
+    ADD CONSTRAINT `sell_mobile_market_observations_created_by_id_fkey` FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_market_observations`
+    ADD CONSTRAINT `sell_mobile_market_observations_approved_by_id_fkey` FOREIGN KEY (`approved_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_market_observations`
     ADD CONSTRAINT `sell_mobile_market_observations_reviewed_by_id_fkey` FOREIGN KEY (`reviewed_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_pricing_policies`
-    ADD CONSTRAINT `sell_mobile_pricing_policies_created_by_id_fkey` FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT `sell_mobile_pricing_policies_approved_by_id_fkey` FOREIGN KEY (`approved_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_pricing_policies_created_by_id_fkey` FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_pricing_policies`
+    ADD CONSTRAINT `sell_mobile_pricing_policies_approved_by_id_fkey` FOREIGN KEY (`approved_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_pricing_policies`
     ADD CONSTRAINT `sell_mobile_pricing_policies_reviewed_by_id_fkey` FOREIGN KEY (`reviewed_by_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `sell_mobile_questionnaire_versions`
-    ADD CONSTRAINT `sell_mobile_questionnaire_versions_model_id_fkey` FOREIGN KEY (`model_id`) REFERENCES `sell_mobile_models`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT `sell_mobile_questionnaire_versions_model_id_fkey` FOREIGN KEY (`model_id`) REFERENCES `sell_mobile_models`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE `sell_mobile_questionnaire_versions`
     ADD CONSTRAINT `sell_mobile_questionnaire_versions_variant_id_fkey` FOREIGN KEY (`variant_id`) REFERENCES `sell_mobile_variants`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;

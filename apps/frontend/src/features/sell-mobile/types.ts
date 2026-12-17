@@ -251,7 +251,6 @@ export type SellingRequestInput = {
   customerName: string;
   phoneNumber: string;
   email?: string;
-  phoneVerificationId: string;
   cityId: string;
   pinCode: string;
   addressLine1: string;

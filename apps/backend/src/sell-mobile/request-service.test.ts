@@ -10,7 +10,7 @@ const requestInput = {
   customerName: "Test Seller",
   phoneNumber: "+919999999999",
   email: "seller@example.test",
-  phoneVerificationId: "verification-1",
+
   cityId: "city-1",
   pinCode: "500001",
   addressLine1: "12 Example Road",
@@ -26,7 +26,7 @@ const payloadHash = createHash("sha256").update(JSON.stringify({
   customerName: requestInput.customerName,
   phoneNumber: requestInput.phoneNumber,
   email: requestInput.email,
-  phoneVerificationId: requestInput.phoneVerificationId,
+
   cityId: requestInput.cityId,
   pinCode: requestInput.pinCode,
   addressLine1: requestInput.addressLine1,
@@ -84,21 +84,6 @@ describe("Sell Mobile request idempotency and ownership", () => {
     });
   });
 
-  it("does not attach one verified phone verification to multiple Sell Mobile requests", async () => {
-    vi.spyOn(prisma.sellMobileRequest, "findUnique").mockResolvedValue(null);
-    vi.spyOn(prisma, "$transaction").mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
-        code: "P2002",
-        clientVersion: "test",
-        meta: { target: ["phone_verification_id"] },
-      }),
-    );
-
-    await expect(createSellingRequest(requestInput, idempotencyKey, customerUserId)).rejects.toMatchObject({
-      code: "PHONE_VERIFICATION_ALREADY_USED",
-      status: 409,
-    });
-  });
 
   it("only resolves a duplicate request when the idempotency constraint failed", async () => {
     const duplicateError = new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
@@ -136,15 +121,4 @@ describe("Sell Mobile request idempotency and ownership", () => {
     expect(findRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("does not classify a constraint by a partial phone-verification field match", async () => {
-    const unrelatedError = new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
-      code: "P2002",
-      clientVersion: "test",
-      meta: { target: ["legacy_phone_verification_reference"] },
-    });
-    vi.spyOn(prisma.sellMobileRequest, "findUnique").mockResolvedValue(null);
-    vi.spyOn(prisma, "$transaction").mockRejectedValue(unrelatedError);
-
-    await expect(createSellingRequest(requestInput, idempotencyKey, customerUserId)).rejects.toBe(unrelatedError);
-  });
 });

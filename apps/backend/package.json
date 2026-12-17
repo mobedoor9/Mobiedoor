@@ -17,12 +17,13 @@
     "test:sell-mobile:integration": "node scripts/run-sell-mobile-integration.mjs",
     "db:deploy": "prisma migrate deploy",
     "provision:admin": "tsx src/scripts/provision-admin.ts",
-    "provision:founder": "tsx src/scripts/provision-founder.ts"
-    ,"seed:sell-mobile-catalog": "tsx src/scripts/seed-sell-mobile-catalog.ts"
+    "provision:founder": "tsx src/scripts/provision-founder.ts",
+    "seed:sell-mobile-catalog": "tsx src/scripts/seed-sell-mobile-catalog.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.1.0",
     "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

@@ -34,13 +34,13 @@ describe("Sell Mobile customer request routes", () => {
     const session = await context.factory.createSession(customer);
     const { catalog, serviceability } = readinessFixtures;
     const valuation = await context.factory.createValuation(catalog);
-    const verification = await context.factory.createPhoneVerification(customer);
+
     const input = {
       quoteId: valuation.quote.id,
       customerName: "Synthetic Sell Mobile Customer",
-      phoneNumber: verification.phoneNumber,
+      phoneNumber: "+919999999999",
       email: "customer@example.test",
-      phoneVerificationId: verification.verification.id,
+
       cityId: catalog.city.id,
       pinCode: serviceability.pinCode,
       addressLine1: "12 Synthetic Test Road",
@@ -53,10 +53,10 @@ describe("Sell Mobile customer request routes", () => {
       valuation.quote,
       catalog.city,
       customer,
-      verification.verification,
+
       serviceability.pin,
     ];
-    return { customer, session, catalog, valuation, verification, serviceability, input, dependencies };
+    return { customer, session, catalog, valuation, serviceability, input, dependencies };
   }
 
   it("creates and persists an owned request; isolates detail, list, and unauthenticated access", async () => {
@@ -90,7 +90,7 @@ describe("Sell Mobile customer request routes", () => {
       customerUserId: setup.customer.id,
       quoteId: setup.valuation.quote.id,
       cityId: setup.catalog.city.id,
-      phoneVerificationId: setup.verification.verification.id,
+      phoneVerificationId: null,
       serviceabilityPinId: setup.serviceability.pin.id,
       pinCode: setup.serviceability.pinCode,
       status: "NEW",
@@ -189,15 +189,15 @@ describe("Sell Mobile customer request routes", () => {
 
     const otherCustomer = await context.factory.createCustomer();
     const otherSession = await context.factory.createSession(otherCustomer);
-    const otherVerification = await context.factory.createPhoneVerification(otherCustomer);
+
     const crossCustomerReuse = await context.api
       .post("/requests")
       .set("Cookie", customerCookie(otherSession.token))
       .set("Idempotency-Key", key)
       .send({
         ...setup.input,
-        phoneNumber: otherVerification.phoneNumber,
-        phoneVerificationId: otherVerification.verification.id,
+        phoneNumber: "+918888888888",
+
       });
 
     expect(retry.status).toBe(200);

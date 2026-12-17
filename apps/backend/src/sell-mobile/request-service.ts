@@ -10,7 +10,6 @@ function fingerprint(input: SellingRequestCreateInput) {
     customerName: input.customerName,
     phoneNumber: input.phoneNumber,
     email: input.email?.toLowerCase() ?? null,
-    phoneVerificationId: input.phoneVerificationId,
     cityId: input.cityId,
     pinCode: input.pinCode,
     addressLine1: input.addressLine1,
@@ -58,7 +57,7 @@ export async function createSellingRequest(input: SellingRequestCreateInput, ide
           pickupDate > new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 90))) {
         throw new SellMobileError(400, "INVALID_PICKUP_DATE", "Pickup must be scheduled within the next 90 days.");
       }
-      const [quote, city, pin, verification] = await Promise.all([
+      const [quote, city, pin] = await Promise.all([
         transaction.sellMobileQuote.findUnique({
           where: { id: input.quoteId },
           select: { id: true, expiresAt: true, session: { select: { cityId: true } } },
@@ -66,16 +65,6 @@ export async function createSellingRequest(input: SellingRequestCreateInput, ide
         transaction.sellMobileCity.findFirst({ where: { id: input.cityId, isActive: true }, select: { id: true } }),
         transaction.sellMobileServiceabilityPin.findFirst({
           where: { cityId: input.cityId, pinCode: input.pinCode, isActive: true },
-          select: { id: true },
-        }),
-        transaction.sellMobilePhoneVerification.findFirst({
-          where: {
-            id: input.phoneVerificationId,
-            userId: customerUserId,
-            phoneNumber: input.phoneNumber,
-            status: "VERIFIED",
-            request: { is: null },
-          },
           select: { id: true },
         }),
       ]);
@@ -87,14 +76,13 @@ export async function createSellingRequest(input: SellingRequestCreateInput, ide
         throw new SellMobileError(400, "CITY_MISMATCH", "Choose the city used for your Sell Mobile assessment.");
       }
       if (!pin) throw new SellMobileError(400, "NOT_SERVICEABLE", "Pickup is not available for this PIN code.");
-      if (!verification) throw new SellMobileError(400, "PHONE_NOT_VERIFIED", "Verify this phone number before submitting your request.");
 
       const request = await transaction.sellMobileRequest.create({
         data: {
           quoteId: quote.id,
           cityId: city.id,
           customerUserId,
-          phoneVerificationId: verification.id,
+          phoneVerificationId: null,
           serviceabilityPinId: pin.id,
           pinCode: input.pinCode,
           addressLine1: input.addressLine1,
@@ -134,14 +122,6 @@ export async function createSellingRequest(input: SellingRequestCreateInput, ide
       }
       return { request: toCustomerRequest(existing), duplicate: true };
     }
-    if (isConstraintTarget(targets, [
-      "phoneVerificationId",
-      "phone_verification_id",
-      "sell_mobile_requests_phone_verification_id_key",
-    ])) {
-      throw new SellMobileError(409, "PHONE_VERIFICATION_ALREADY_USED", "This phone verification has already been used.");
-    }
-
     throw error;
   }
 }

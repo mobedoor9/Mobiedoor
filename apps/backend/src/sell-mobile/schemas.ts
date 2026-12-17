@@ -106,7 +106,7 @@ export const sellingRequestCreateSchema = z.object({
   customerName: z.string().trim().min(2).max(100),
   phoneNumber: z.string().trim().regex(/^\+?[1-9]\d{6,14}$/),
   email: z.string().trim().email().max(254).optional(),
-  phoneVerificationId: recordIdSchema,
+  phoneVerificationId: recordIdSchema.optional(),
   cityId: recordIdSchema,
   pinCode: z.string().trim().regex(/^\d{6}$/),
   addressLine1: z.string().trim().min(5).max(200),

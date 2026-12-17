@@ -72,9 +72,6 @@ export default function AdminSellMobilePage() {
   const [uploadedEvidence, setUploadedEvidence] = useState<SellMobileInspectionEvidence[]>([]);
   const [offerExpiry, setOfferExpiry] = useState("");
   const [imei, setImei] = useState("");
-  const [paymentAmount, setPaymentAmount] = useState("");
-  const [paymentReference, setPaymentReference] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK_TRANSFER" | "UPI" | "OTHER">("BANK_TRANSFER");
   const [brandName, setBrandName] = useState("");
   const [modelName, setModelName] = useState("");
   const [selectedBrandId, setSelectedBrandId] = useState("");
@@ -224,14 +221,6 @@ export default function AdminSellMobilePage() {
   const handoverMutation = useMutation({
     mutationFn: () => sellMobileApi.recordHandover(requestId, imei),
     onSuccess: async () => { setImei(""); await refreshRequests(); },
-  });
-  const paymentMutation = useMutation({
-    mutationFn: () => sellMobileApi.recordPayment(requestId, {
-      amountInPaise: Math.round(Number(paymentAmount) * 100),
-      method: paymentMethod,
-      reference: paymentReference,
-    }),
-    onSuccess: refreshRequests,
   });
   const brandMutation = useMutation({
     mutationFn: () => sellMobileApi.createBrand(brandName),
@@ -487,19 +476,7 @@ export default function AdminSellMobilePage() {
               <button type="submit" className="sell-mobile-secondary-button" disabled={handoverMutation.isPending || imei.length !== 15}>Confirm device handover</button>
             </form>
             <FormError error={handoverMutation.error} />
-            <h4>Admin-recorded payment</h4>
-            <p>Recording payment here is an administrative record, not a payment-gateway confirmation.</p>
-            <form className="sell-mobile-inline-form" onSubmit={event => submitJson(event, () => paymentMutation.mutate())}>
-              <label>Amount (INR)<input type="number" min="0.01" step="0.01" value={paymentAmount} onChange={event => setPaymentAmount(event.target.value)} required /></label>
-              <label>Method<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value as typeof paymentMethod)}>
-                <option value="BANK_TRANSFER">Bank transfer</option><option value="UPI">UPI</option><option value="CASH">Cash</option><option value="OTHER">Other</option>
-              </select></label>
-              <label>Transfer reference<input value={paymentReference} onChange={event => setPaymentReference(event.target.value)} minLength={4} maxLength={120} required /></label>
-              <button type="submit" className="sell-mobile-secondary-button" disabled={paymentMutation.isPending}>Record payment evidence</button>
-            </form>
-            <FormError error={paymentMutation.error} />
           </>}
-          {request.data.payments[0] && <p role="status">Payment record: {request.data.payments[0].status.replace(/_/g, " ")}. No gateway settlement is implied.</p>}
         </article>}
       </section>}
 

@@ -83,6 +83,8 @@ export const config = {
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY?.trim(),
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET?.trim(),
+  resendApiKey: process.env.RESEND_API_KEY?.trim(),
+  inquiryNotificationFrom: process.env.INQUIRY_NOTIFICATION_FROM?.trim(),
   sellMobileAiEndpoint: aiMarketValuationEndpoint,
   sellMobileAiApiKey: aiMarketValuationApiKey,
   sellMobileAiModel: aiMarketValuationModel,

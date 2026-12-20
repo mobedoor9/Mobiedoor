@@ -14,6 +14,7 @@ import { prisma } from "./lib/prisma.js";
 import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
+import { sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
@@ -335,14 +336,73 @@ app.get("/categories", async (_request, response, next) => {
   }
 });
 
+async function notifyInquiryOwner(inquiry: OwnerInquiryNotification) {
+  try {
+    const providerEmailId = await sendOwnerInquiryNotification(inquiry);
+    logger.info("Owner inquiry notification accepted by email provider", {
+      inquiryId: inquiry.id,
+      inquiryCategory: inquiry.category,
+      providerEmailId,
+    });
+  } catch (error) {
+    logger.error("Owner inquiry notification failed after inquiry persistence", error, {
+      inquiryId: inquiry.id,
+      inquiryCategory: inquiry.category,
+    });
+  }
+}
+
+function inquiryNotification(
+  inquiry: { id: string; createdAt: Date },
+  category: InquiryCategory,
+  customerName: string,
+  phoneNumber: string,
+  email: string | undefined,
+  description: string,
+): OwnerInquiryNotification {
+  return {
+    id: inquiry.id,
+    category,
+    customerName,
+    phoneNumber,
+    email,
+    description,
+    submittedAt: inquiry.createdAt,
+    adminDashboardUrl: `${config.frontendUrl}/admin#operations`,
+  };
+}
+
 app.post("/enquiries", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.contactEnquiry.create({ data: enquirySchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your enquiry has been received." }); } catch (error) { next(error); }
+  try {
+    const input = enquirySchema.parse(request.body);
+    const data = await prisma.contactEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    await notifyInquiryOwner(inquiryNotification(data, "General contact", input.name, input.phoneNumber, input.email, input.message));
+    response.status(201).json({ data, message: "Your enquiry has been received." });
+  } catch (error) { next(error); }
 });
 app.post("/trade-in", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.tradeInEnquiry.create({ data: tradeInSchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your trade-in request has been received." }); } catch (error) { next(error); }
+  try {
+    const input = tradeInSchema.parse(request.body);
+    const data = await prisma.tradeInEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    const description = [
+      `City: ${input.city}`,
+      `Device: ${input.deviceBrand} ${input.deviceModel}`,
+      `Condition: ${input.deviceCondition}`,
+      ...(input.purchaseYear ? [`Purchase year: ${input.purchaseYear}`] : []),
+      `Customer description:\n${input.additionalDescription || "Not provided."}`,
+    ].join("\n");
+    await notifyInquiryOwner(inquiryNotification(data, "Trade-in", input.customerName, input.phoneNumber, input.email, description));
+    response.status(201).json({ data, message: "Your trade-in request has been received." });
+  } catch (error) { next(error); }
 });
 app.post("/partnerships", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.partnershipEnquiry.create({ data: partnershipSchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your partnership enquiry has been received." }); } catch (error) { next(error); }
+  try {
+    const input = partnershipSchema.parse(request.body);
+    const data = await prisma.partnershipEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    const description = `Company: ${input.companyName}\nCity: ${input.city}\n\n${input.message}`;
+    await notifyInquiryOwner(inquiryNotification(data, "Partnership", input.contactName, input.phoneNumber, input.email, description));
+    response.status(201).json({ data, message: "Your partnership enquiry has been received." });
+  } catch (error) { next(error); }
 });
 
 app.post("/auth/login", loginRequestLimiter, async (request, response, next) => {

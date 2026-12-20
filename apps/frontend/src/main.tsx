@@ -24,6 +24,7 @@ import { VerifiedBadge } from "./verified-badge";
 import { CATEGORY_IMAGES, HERO_IMAGES } from "./config/homepageImages";
 import { optimizedProductImageUrl, PRODUCT_IMAGE_FALLBACK } from "./image-url";
 import { apiRequest, describeApiError, type ApiEnvelope } from "./api-client";
+import { AdminEnquiryDetails, type AdminEnquiry } from "./admin-enquiry";
 import {
   AUTH_USER_QUERY_KEY,
   authenticationErrorMessage,
@@ -1127,7 +1128,6 @@ function Account() {
   return <Layout>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}<PageIntro eyebrow="Your account" title={`Welcome, ${authState.user.name}.`} text="Your Mobedoor customer account is ready. Browse verified devices or get in touch with our team." /><section className="section"><div className="container"><Button to="/products">Shop devices</Button></div></section></Layout>;
 }
 
-type AdminEnquiry = { id: string; status: string; adminNotes?: string | null; createdAt: string; name?: string; customerName?: string; companyName?: string; email?: string; message?: string; additionalDescription?: string | null };
 type DeleteTarget = { path: string; label: string };
 type DeleteNoticeState = { message: string; error: boolean };
 
@@ -1212,11 +1212,10 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
       <div className="operations-toolbar"><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, email or message" /><select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option>ALL</option><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select></div>
       <div className="admin-table">{list.isLoading ? <p className="admin-muted">Loading requests...</p> : list.data?.length ? list.data.map(item => {
         const label = item.name ?? item.customerName ?? item.companyName ?? "request";
+        const categoryLabel = tab === "enquiries" ? "General contact" : tab === "tradeins" ? "Trade-in" : "Partnership";
         const deleteEndpoint = tab === "enquiries" ? "/admin/enquiries" : tab === "tradeins" ? "/admin/trade-ins" : "/admin/partnerships";
         return <div className="admin-table-row enquiry-row" key={item.id}>
-          <span><strong>{label}</strong><small>{item.message ?? item.additionalDescription ?? "Request details available"}</small></span>
-          <span>{item.email ?? "—"}</span>
-          <span>{new Date(item.createdAt).toLocaleDateString("en-IN")}</span>
+          <AdminEnquiryDetails enquiry={item} categoryLabel={categoryLabel} />
           <select value={item.status} onChange={event => update.mutate({ id: item.id, endpoint: endpoints[tab as keyof typeof endpoints], value: { status: event.target.value, adminNotes: item.adminNotes ?? undefined } })}><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select>
           <div className="enquiry-note-action"><input value={note[item.id] ?? item.adminNotes ?? ""} onChange={event => setNote({ ...note, [item.id]: event.target.value })} onBlur={event => update.mutate({ id: item.id, endpoint: endpoints[tab as keyof typeof endpoints], value: { adminNotes: event.target.value } })} placeholder="Internal note" />{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${label}`} title="Delete record" onClick={() => requestDelete(`${deleteEndpoint}/${item.id}`, label)}><Trash2 size={16} /></button>}</div>
         </div>;

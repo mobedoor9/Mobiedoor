@@ -12,6 +12,14 @@ import { app, generateCloudinarySignature, getCloudinaryErrorDetails, getDatabas
 import { hashPassword } from "./auth.js";
 import { assertLocalDevelopmentDatabaseUrl, config } from "./config.js";
 import { prisma } from "./lib/prisma.js";
+import { logger } from "./logger.js";
+
+const { ownerInquiryNotificationMock } = vi.hoisted(() => ({
+  ownerInquiryNotificationMock: vi.fn(),
+}));
+vi.mock("./inquiry-notifications.js", () => ({
+  sendOwnerInquiryNotification: ownerInquiryNotificationMock,
+}));
 
 vi.mock("./auth.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./auth.js")>();
@@ -583,6 +591,108 @@ describe("public API security and contracts", () => {
       expect(write).toHaveBeenCalledOnce();
     } finally {
       write.mockRestore();
+    }
+  });
+
+  it("persists general, trade-in, and partnership inquiries before requesting owner notifications", async () => {
+    const createdAt = new Date("2026-03-01T10:30:00.000Z");
+    const contactCreate = vi.spyOn(prisma.contactEnquiry, "create").mockResolvedValueOnce({ id: "contact-123", createdAt } as never);
+    const tradeCreate = vi.spyOn(prisma.tradeInEnquiry, "create").mockResolvedValueOnce({ id: "trade-123", createdAt } as never);
+    const partnershipCreate = vi.spyOn(prisma.partnershipEnquiry, "create").mockResolvedValueOnce({ id: "partnership-123", createdAt } as never);
+    ownerInquiryNotificationMock.mockReset().mockResolvedValue("resend-email-123");
+
+    try {
+      const generalResponse = await request(app).post("/enquiries").send({
+        name: "Sample General Customer",
+        email: "general@example.test",
+        phoneNumber: "+1 555 010 0200",
+        message: "A sample general enquiry for an automated test.",
+      });
+      const tradeResponse = await request(app).post("/trade-in").send({
+        customerName: "Sample Trade Customer",
+        phoneNumber: "+1 555 010 0201",
+        email: "trade@example.test",
+        city: "Sample City",
+        deviceBrand: "Example",
+        deviceModel: "Phone",
+        deviceCondition: "Good",
+        purchaseYear: 2022,
+        additionalDescription: "A sample multiline trade-in description.\nSecond line.",
+      });
+      const partnershipResponse = await request(app).post("/partnerships").send({
+        companyName: "Sample Company",
+        contactName: "Sample Business Contact",
+        email: "business@example.test",
+        phoneNumber: "+1 555 010 0202",
+        city: "Sample City",
+        message: "A sample partnership request for an automated test.",
+      });
+
+      expect([generalResponse.status, tradeResponse.status, partnershipResponse.status]).toEqual([201, 201, 201]);
+      expect(contactCreate).toHaveBeenCalledOnce();
+      expect(tradeCreate).toHaveBeenCalledOnce();
+      expect(partnershipCreate).toHaveBeenCalledOnce();
+      expect(ownerInquiryNotificationMock).toHaveBeenCalledTimes(3);
+      expect(ownerInquiryNotificationMock.mock.calls.map(([notification]) => notification)).toEqual([
+        expect.objectContaining({
+          id: "contact-123",
+          category: "General contact",
+          customerName: "Sample General Customer",
+          description: "A sample general enquiry for an automated test.",
+        }),
+        expect.objectContaining({
+          id: "trade-123",
+          category: "Trade-in",
+          customerName: "Sample Trade Customer",
+          description: expect.stringContaining("Second line."),
+        }),
+        expect.objectContaining({
+          id: "partnership-123",
+          category: "Partnership",
+          customerName: "Sample Business Contact",
+          description: expect.stringContaining("A sample partnership request"),
+        }),
+      ]);
+      expect(contactCreate.mock.invocationCallOrder[0]).toBeLessThan(ownerInquiryNotificationMock.mock.invocationCallOrder[0]);
+      expect(tradeCreate.mock.invocationCallOrder[0]).toBeLessThan(ownerInquiryNotificationMock.mock.invocationCallOrder[1]);
+      expect(partnershipCreate.mock.invocationCallOrder[0]).toBeLessThan(ownerInquiryNotificationMock.mock.invocationCallOrder[2]);
+    } finally {
+      contactCreate.mockRestore();
+      tradeCreate.mockRestore();
+      partnershipCreate.mockRestore();
+      ownerInquiryNotificationMock.mockReset();
+    }
+  });
+
+  it("keeps a saved inquiry successful when the owner notification provider fails", async () => {
+    const contactCreate = vi.spyOn(prisma.contactEnquiry, "create").mockResolvedValueOnce({
+      id: "contact-provider-failure",
+      createdAt: new Date("2026-03-01T10:30:00.000Z"),
+    } as never);
+    ownerInquiryNotificationMock.mockReset().mockRejectedValue(new Error("provider unavailable"));
+    const logError = vi.spyOn(logger, "error").mockImplementation(() => {});
+
+    try {
+      const response = await request(app).post("/enquiries").send({
+        name: "Sample Failure Customer",
+        email: "failure@example.test",
+        phoneNumber: "+1 555 010 0203",
+        message: "A sample enquiry whose email provider will fail.",
+      });
+
+      expect(response.status).toBe(201);
+      expect(response.body.data.id).toBe("contact-provider-failure");
+      expect(contactCreate).toHaveBeenCalledOnce();
+      expect(ownerInquiryNotificationMock).toHaveBeenCalledOnce();
+      expect(logError).toHaveBeenCalledWith(
+        "Owner inquiry notification failed after inquiry persistence",
+        expect.objectContaining({ message: "provider unavailable" }),
+        { inquiryId: "contact-provider-failure", inquiryCategory: "General contact" },
+      );
+    } finally {
+      contactCreate.mockRestore();
+      ownerInquiryNotificationMock.mockReset();
+      logError.mockRestore();
     }
   });
 

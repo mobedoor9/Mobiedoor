@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 
-const OWNER_EMAIL = "mobedoor3@gmail.com";
+const OWNER_EMAIL = "mobiedoor3@gmail.com";
 const RESEND_EMAILS_URL = "https://api.resend.com/emails";
 
 export type InquiryCategory = "General contact" | "Trade-in" | "Partnership";

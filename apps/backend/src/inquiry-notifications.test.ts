@@ -42,7 +42,7 @@ describe("owner inquiry email notifications", () => {
       text: string;
       html: string;
     };
-    expect(body.to).toEqual(["mobedoor3@gmail.com"]);
+    expect(body.to).toEqual(["mobiedoor3@gmail.com"]);
     expect(body.subject).toBe("New Mobedoor Customer Inquiry — General contact");
     expect(body.text).toContain("Customer name:\nSample Customer");
     expect(body.text).toContain("Phone number:\n+1 555 010 0200");

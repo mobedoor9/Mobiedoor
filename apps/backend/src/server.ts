@@ -16,7 +16,7 @@ import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { sendOwnerRepairBookingNotification, type OwnerRepairBookingNotification } from "./repair-booking-notifications.js";
 import { createRepairBookingCsv, createRepairBookingXlsx } from "./repair-booking-export.js";
-import { sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
+import { ResendApiError, sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
@@ -414,9 +414,16 @@ async function notifyInquiryOwner(inquiry: OwnerInquiryNotification) {
       providerEmailId,
     });
   } catch (error) {
-    logger.error("Owner inquiry notification failed after inquiry persistence", error, {
+    const providerError = error instanceof ResendApiError ? error.providerError : undefined;
+    logger.error("Owner inquiry notification failed after inquiry persistence", undefined, {
       inquiryId: inquiry.id,
       inquiryCategory: inquiry.category,
+      ...(error instanceof ResendApiError ? {
+        httpStatus: error.httpStatus,
+        providerErrorCode: providerError?.code,
+        providerErrorName: providerError?.name,
+        providerErrorMessage: providerError?.message,
+      } : {}),
     });
   }
 }

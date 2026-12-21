@@ -1,0 +1,652 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  FOUNDER
+  ADMIN
+  STAFF
+  CUSTOMER
+}
+
+enum ProductCondition {
+  LIKE_NEW
+  EXCELLENT
+  GOOD
+  FAIR
+}
+
+enum ProductAvailability {
+  IN_STOCK
+  LOW_STOCK
+  OUT_OF_STOCK
+  DISCONTINUED
+}
+
+enum EnquiryStatus {
+  NEW
+  IN_PROGRESS
+  RESOLVED
+  ARCHIVED
+}
+
+enum SellMobileQuestionnaireStatus {
+  DRAFT
+  PUBLISHED
+  RETIRED
+}
+
+enum SellMobileQuoteStatus {
+  MANUAL_ASSESSMENT_REQUIRED
+  ESTIMATE_AVAILABLE
+}
+
+enum SellMobileRequestStatus {
+  NEW
+  IN_PROGRESS
+  INSPECTION_PENDING
+  OFFERED
+  ACCEPTED
+  DECLINED
+  PURCHASED
+  COMPLETED
+  CANCELLED
+}
+
+enum SellMobileVerificationStatus {
+  PENDING
+  VERIFIED
+  EXPIRED
+  LOCKED
+}
+
+enum SellMobileMarketObservationKind {
+  LISTING
+  COMPLETED_SALE
+  MOBIEDOOR_PURCHASE
+  MOBIEDOOR_SALE
+}
+
+enum SellMobileApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum SellMobileOfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  SUPERSEDED
+}
+
+enum SellMobilePaymentStatus {
+  ADMIN_RECORDED
+  GATEWAY_CONFIRMED
+}
+
+enum SellMobileEvidenceKind {
+  FRONT
+  BACK
+  SCREEN
+  IMEI_LABEL
+  DAMAGE
+  OTHER
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(STAFF)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  sessions     Session[]
+  activityLogs ActivityLog[]
+  inventoryAdjustments InventoryAdjustment[]
+  sellMobileCustomerRequests SellMobileRequest[] @relation("SellMobileCustomer")
+  sellMobileAssignedRequests SellMobileRequest[] @relation("SellMobileAssignee")
+  sellMobilePhoneVerifications SellMobilePhoneVerification[]
+  sellMobileInspections SellMobileInspection[]
+  sellMobileInspectionEvidence SellMobileInspectionEvidence[]
+  sellMobileOffers SellMobileRequestOffer[]
+  sellMobileStatusChanges SellMobileRequestStatusHistory[]
+  sellMobileHandovers SellMobileHandover[]
+  sellMobilePayments SellMobilePayment[]
+  sellMobileMarketObservations SellMobileMarketObservation[] @relation("SellMobileObservationCreator")
+  sellMobileApprovedObservations SellMobileMarketObservation[] @relation("SellMobileObservationApprover")
+  sellMobileReviewedObservations SellMobileMarketObservation[] @relation("SellMobileObservationReviewer")
+  sellMobileCreatedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyCreator")
+  sellMobileApprovedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyApprover")
+  sellMobileReviewedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyReviewer")
+
+  @@map("users")
+}
+
+model InitialSetupState {
+  id          Int       @id @default(1)
+  completedAt DateTime? @map("completed_at")
+
+  @@map("initial_setup_state")
+}
+
+model Product {
+  id                String          @id @default(cuid())
+  name              String
+  slug              String          @unique
+  sku               String?         @unique
+  brand             String
+  model             String
+  description       String          @db.Text
+  priceInPaise      Int             @map("price_in_paise")
+  originalPriceInPaise Int?         @map("original_price_in_paise")
+  condition         ProductCondition
+  category          String
+  stockQuantity     Int             @default(0) @map("stock_quantity")
+  availability      ProductAvailability @default(OUT_OF_STOCK)
+  warrantyMonths    Int?            @map("warranty_months")
+  specifications    Json
+  imageUrls         Json            @map("image_urls")
+  isPublished       Boolean         @default(false) @map("is_published")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+  inventoryAdjustments InventoryAdjustment[]
+
+  @@index([brand])
+  @@index([category])
+  @@index([isPublished])
+  @@map("products")
+}
+
+model TradeInEnquiry {
+  id                  String   @id @default(cuid())
+  customerName        String   @map("customer_name")
+  phoneNumber         String   @map("phone_number")
+  email               String?
+  city                String
+  deviceBrand         String   @map("device_brand")
+  deviceModel         String   @map("device_model")
+  deviceCondition     String   @map("device_condition")
+  purchaseYear        Int?     @map("purchase_year")
+  additionalDescription String? @db.Text @map("additional_description")
+  createdAt           DateTime @default(now()) @map("created_at")
+  status              EnquiryStatus @default(NEW)
+  adminNotes          String?  @db.Text @map("admin_notes")
+
+  @@index([createdAt])
+  @@map("trade_in_enquiries")
+}
+
+model PartnershipEnquiry {
+  id           String   @id @default(cuid())
+  companyName  String   @map("company_name")
+  contactName   String   @map("contact_name")
+  email        String
+  phoneNumber  String   @map("phone_number")
+  city         String
+  message      String   @db.Text
+  createdAt    DateTime @default(now()) @map("created_at")
+  status       EnquiryStatus @default(NEW)
+  adminNotes   String?  @db.Text @map("admin_notes")
+
+  @@index([createdAt])
+  @@map("partnership_enquiries")
+}
+
+model ContactEnquiry {
+  id          String   @id @default(cuid())
+  name        String
+  email       String
+  phoneNumber String   @map("phone_number")
+  message     String   @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+  status      EnquiryStatus @default(NEW)
+  adminNotes  String?  @db.Text @map("admin_notes")
+
+  @@index([createdAt])
+  @@map("contact_enquiries")
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("categories")
+}
+
+model WebsiteSetting {
+  key       String   @id
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("website_settings")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model InventoryAdjustment {
+  id           String   @id @default(cuid())
+  productId    String   @map("product_id")
+  userId       String   @map("user_id")
+  quantity     Int
+  stockQuantityAfter Int? @map("stock_quantity_after")
+  reason       String   @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at")
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt])
+  @@map("inventory_adjustments")
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  action    String   @db.VarChar(100)
+  entity    String   @db.VarChar(100)
+  entityId  String?  @map("entity_id")
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+  @@map("activity_logs")
+}
+
+model SellMobileBrand {
+  id            String            @id @default(cuid())
+  name          String            @db.VarChar(100)
+  normalizedKey String            @unique @map("normalized_key") @db.VarChar(100)
+  isActive      Boolean           @default(true) @map("is_active")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+  models        SellMobileModel[]
+
+  @@index([isActive, name])
+  @@map("sell_mobile_brands")
+}
+
+model SellMobileModel {
+  id            String               @id @default(cuid())
+  brandId       String               @map("brand_id")
+  name          String               @db.VarChar(150)
+  normalizedKey String               @map("normalized_key") @db.VarChar(150)
+  launchDate    DateTime?            @map("launch_date") @db.Date
+  isActive      Boolean              @default(true) @map("is_active")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+  brand         SellMobileBrand     @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  variants      SellMobileVariant[]
+  questionnaires SellMobileQuestionnaireVersion[]
+
+  @@unique([brandId, normalizedKey])
+  @@index([brandId, isActive, name])
+  @@map("sell_mobile_models")
+}
+
+model SellMobileVariant {
+  id         String                      @id @default(cuid())
+  modelId    String                      @map("model_id")
+  ramGb      Int                         @map("ram_gb")
+  storageGb  Int                         @map("storage_gb")
+  regionCode String                      @default("IN") @map("region_code") @db.VarChar(8)
+  isActive   Boolean                     @default(true) @map("is_active")
+  createdAt  DateTime                    @default(now()) @map("created_at")
+  updatedAt  DateTime                    @updatedAt @map("updated_at")
+  model      SellMobileModel             @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  sessions   SellMobileValuationSession[]
+  marketObservations SellMobileMarketObservation[]
+  questionnaires SellMobileQuestionnaireVersion[]
+
+  @@unique([modelId, ramGb, storageGb, regionCode])
+  @@index([modelId, isActive, ramGb, storageGb])
+  @@map("sell_mobile_variants")
+}
+
+model SellMobileCity {
+  id        String                      @id @default(cuid())
+  code      String                      @unique @db.VarChar(32)
+  name      String                      @db.VarChar(100)
+  state     String                      @db.VarChar(100)
+  isActive  Boolean                     @default(true) @map("is_active")
+  createdAt DateTime                    @default(now()) @map("created_at")
+  updatedAt DateTime                    @updatedAt @map("updated_at")
+  sessions  SellMobileValuationSession[]
+  requests  SellMobileRequest[]
+  serviceabilityPins SellMobileServiceabilityPin[]
+  marketObservations SellMobileMarketObservation[]
+
+  @@index([isActive, state, name])
+  @@map("sell_mobile_cities")
+}
+
+model SellMobileQuestionnaireVersion {
+  id               String                       @id @default(cuid())
+  questionnaireKey String                       @map("questionnaire_key") @db.VarChar(80)
+  version          Int
+  scopeKey         String                       @map("scope_key") @db.VarChar(220)
+  modelId          String?                      @map("model_id")
+  variantId        String?                      @map("variant_id")
+  status           SellMobileQuestionnaireStatus @default(DRAFT)
+  definition       Json
+  publishedAt      DateTime?                    @map("published_at")
+  createdAt        DateTime                     @default(now()) @map("created_at")
+  updatedAt        DateTime                     @updatedAt @map("updated_at")
+  sessions         SellMobileValuationSession[]
+  model            SellMobileModel?             @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  variant          SellMobileVariant?            @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([questionnaireKey, scopeKey, version])
+  @@index([questionnaireKey, status, version])
+  @@index([modelId, status, version])
+  @@index([variantId, status, version])
+  @@map("sell_mobile_questionnaire_versions")
+}
+
+model SellMobileValuationSession {
+  id                     String                       @id @default(cuid())
+  variantId              String                       @map("variant_id")
+  cityId                 String                       @map("city_id")
+  questionnaireVersionId String                       @map("questionnaire_version_id")
+  answers                Json
+  createdAt              DateTime                     @default(now()) @map("created_at")
+  variant                SellMobileVariant            @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  city                   SellMobileCity               @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  questionnaireVersion  SellMobileQuestionnaireVersion @relation(fields: [questionnaireVersionId], references: [id], onDelete: Restrict)
+  quotes                 SellMobileQuote[]
+
+  @@index([variantId, createdAt])
+  @@index([cityId, createdAt])
+  @@index([questionnaireVersionId, createdAt])
+  @@map("sell_mobile_valuation_sessions")
+}
+
+model SellMobileQuote {
+  id                     String                       @id @default(cuid())
+  sessionId              String                       @map("session_id")
+  revision               Int                          @default(1)
+  status                 SellMobileQuoteStatus        @default(MANUAL_ASSESSMENT_REQUIRED)
+  estimatedResaleInPaise Int?                         @map("estimated_resale_in_paise")
+  offerLowInPaise        Int?                         @map("offer_low_in_paise")
+  offerHighInPaise       Int?                         @map("offer_high_in_paise")
+  manualAssessmentReason String?                      @map("manual_assessment_reason") @db.VarChar(120)
+  calculationVersion     String                       @map("calculation_version") @db.VarChar(80)
+  snapshot               Json
+  expiresAt              DateTime?                    @map("expires_at")
+  createdAt              DateTime                     @default(now()) @map("created_at")
+  session                SellMobileValuationSession   @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  requests               SellMobileRequest[]
+
+  @@unique([sessionId, revision])
+  @@index([status, createdAt])
+  @@index([expiresAt])
+  @@map("sell_mobile_quotes")
+}
+
+model SellMobileRequest {
+  id             String                  @id @default(cuid())
+  quoteId        String                  @map("quote_id")
+  cityId         String                  @map("city_id")
+  customerName   String                  @map("customer_name") @db.VarChar(100)
+  phoneNumber    String                  @map("phone_number") @db.VarChar(25)
+  email          String?                 @db.VarChar(254)
+  consentAt      DateTime                @map("consent_at")
+  status         SellMobileRequestStatus @default(NEW)
+  idempotencyKey String                  @unique @map("idempotency_key") @db.VarChar(128)
+  payloadHash    String                  @map("payload_hash") @db.Char(64)
+  customerUserId String?                 @map("customer_user_id")
+  assigneeId     String?                 @map("assignee_id")
+  phoneVerificationId String?            @unique @map("phone_verification_id")
+  serviceabilityPinId String?             @map("serviceability_pin_id")
+  pinCode        String?                 @map("pin_code") @db.VarChar(6)
+  addressLine1   String?                 @map("address_line_1") @db.VarChar(200)
+  addressLine2   String?                 @map("address_line_2") @db.VarChar(200)
+  pickupDate     DateTime?               @map("pickup_date") @db.Date
+  pickupSlot     String?                 @map("pickup_slot") @db.VarChar(40)
+  createdAt      DateTime                @default(now()) @map("created_at")
+  updatedAt      DateTime                @updatedAt @map("updated_at")
+  quote          SellMobileQuote         @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  city           SellMobileCity          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  customer       User?                   @relation("SellMobileCustomer", fields: [customerUserId], references: [id], onDelete: Restrict)
+  assignee       User?                   @relation("SellMobileAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  phoneVerification SellMobilePhoneVerification? @relation(fields: [phoneVerificationId], references: [id], onDelete: Restrict)
+  serviceabilityPin SellMobileServiceabilityPin? @relation(fields: [serviceabilityPinId], references: [id], onDelete: Restrict)
+  inspection     SellMobileInspection?
+  inspectionEvidence SellMobileInspectionEvidence[]
+  offers         SellMobileRequestOffer[]
+  statusHistory  SellMobileRequestStatusHistory[]
+  handover       SellMobileHandover?
+  payments       SellMobilePayment[]
+
+  @@index([status, createdAt])
+  @@index([quoteId])
+  @@index([cityId, createdAt])
+  @@index([customerUserId, createdAt])
+  @@index([assigneeId, status, createdAt])
+  @@index([serviceabilityPinId])
+  @@map("sell_mobile_requests")
+}
+
+model SellMobileServiceabilityPin {
+  id        String   @id @default(cuid())
+  cityId    String   @map("city_id")
+  pinCode   String   @map("pin_code") @db.VarChar(6)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  city      SellMobileCity @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  requests  SellMobileRequest[]
+
+  @@unique([cityId, pinCode])
+  @@index([pinCode, isActive])
+  @@map("sell_mobile_serviceability_pins")
+}
+
+model SellMobilePhoneVerification {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  phoneNumber String   @map("phone_number") @db.VarChar(25)
+  codeHash    String   @map("code_hash") @db.Char(64)
+  codeSalt    String   @map("code_salt") @db.VarChar(64)
+  status      SellMobileVerificationStatus @default(PENDING)
+  attempts    Int      @default(0)
+  expiresAt   DateTime @map("expires_at")
+  verifiedAt  DateTime? @map("verified_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  request     SellMobileRequest?
+
+  @@index([userId, phoneNumber, status, expiresAt])
+  @@map("sell_mobile_phone_verifications")
+}
+
+model SellMobileInspection {
+  id                     String   @id @default(cuid())
+  requestId              String   @unique @map("request_id")
+  inspectorId            String   @map("inspector_id")
+  actualAnswers          Json     @map("actual_answers")
+  notes                  String?  @db.Text
+  repairCostInPaise      Int      @map("repair_cost_in_paise")
+  logisticsCostInPaise   Int      @map("logistics_cost_in_paise")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+  request                SellMobileRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  inspector              User     @relation(fields: [inspectorId], references: [id], onDelete: Restrict)
+  evidence               SellMobileInspectionEvidence[]
+
+  @@map("sell_mobile_inspections")
+}
+
+model SellMobileInspectionEvidence {
+  id           String   @id @default(cuid())
+  requestId    String   @map("request_id")
+  inspectionId String?  @map("inspection_id")
+  uploadedById String   @map("uploaded_by_id")
+  storageKey   String   @map("storage_key") @db.VarChar(2048)
+  kind         SellMobileEvidenceKind
+  provider     String   @db.VarChar(40)
+  createdAt    DateTime @default(now()) @map("created_at")
+  request      SellMobileRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  inspection   SellMobileInspection? @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  uploadedBy   User     @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([inspectionId, createdAt])
+  @@index([requestId, createdAt])
+  @@map("sell_mobile_inspection_evidence")
+}
+
+model SellMobileRequestOffer {
+  id                     String   @id @default(cuid())
+  requestId              String   @map("request_id")
+  revision               Int
+  createdById            String   @map("created_by_id")
+  status                 SellMobileOfferStatus @default(PENDING)
+  estimatedResaleInPaise Int      @map("estimated_resale_in_paise")
+  amountInPaise          Int      @map("amount_in_paise")
+  pricingSnapshot        Json     @map("pricing_snapshot")
+  expiresAt              DateTime @map("expires_at")
+  respondedAt            DateTime? @map("responded_at")
+  createdAt              DateTime @default(now()) @map("created_at")
+  request                SellMobileRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  createdBy              User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([requestId, revision])
+  @@index([requestId, status, expiresAt])
+  @@map("sell_mobile_request_offers")
+}
+
+model SellMobileRequestStatusHistory {
+  id        String                  @id @default(cuid())
+  requestId String                  @map("request_id")
+  actorId   String                  @map("actor_id")
+  fromStatus SellMobileRequestStatus? @map("from_status")
+  toStatus   SellMobileRequestStatus @map("to_status")
+  note      String?                 @db.VarChar(500)
+  createdAt DateTime                @default(now()) @map("created_at")
+  request   SellMobileRequest       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor     User                    @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([requestId, createdAt])
+  @@map("sell_mobile_request_status_history")
+}
+
+model SellMobileHandover {
+  id          String   @id @default(cuid())
+  requestId   String   @unique @map("request_id")
+  recordedById String  @map("recorded_by_id")
+  imeiHash    String   @map("imei_hash") @db.Char(64)
+  imeiLast4   String   @map("imei_last4") @db.Char(4)
+  deviceReceived Boolean @default(false) @map("device_received")
+  receivedAt  DateTime @default(now()) @map("received_at")
+  request     SellMobileRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  recordedBy  User     @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@map("sell_mobile_handovers")
+}
+
+model SellMobilePayment {
+  id             String   @id @default(cuid())
+  requestId      String   @unique @map("request_id")
+  recordedById   String   @map("recorded_by_id")
+  amountInPaise  Int      @map("amount_in_paise")
+  method         String   @db.VarChar(40)
+  reference      String   @db.VarChar(160)
+  status         SellMobilePaymentStatus @default(ADMIN_RECORDED)
+  provider       String?  @db.VarChar(80)
+  confirmedAt    DateTime? @map("confirmed_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  request        SellMobileRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  recordedBy     User     @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([requestId, createdAt])
+  @@map("sell_mobile_payments")
+}
+
+model SellMobileMarketObservation {
+  id                    String   @id @default(cuid())
+  variantId             String   @map("variant_id")
+  cityId                String   @map("city_id")
+  kind                  SellMobileMarketObservationKind
+  sourceName            String   @map("source_name") @db.VarChar(150)
+  sourceUrl             String?  @map("source_url") @db.VarChar(2048)
+  observedAt            DateTime @map("observed_at")
+  priceInPaise          Int      @map("price_in_paise")
+  confidence            Int
+  transactionReference  String?  @map("transaction_reference") @db.VarChar(160)
+  approvalStatus        SellMobileApprovalStatus @default(PENDING) @map("approval_status")
+  approvalReason        String?  @map("approval_reason") @db.VarChar(500)
+  approvedById          String?  @map("approved_by_id")
+  approvedAt            DateTime? @map("approved_at")
+  reviewedById          String?  @map("reviewed_by_id")
+  reviewedAt            DateTime? @map("reviewed_at")
+  createdById           String   @map("created_by_id")
+  createdAt             DateTime @default(now()) @map("created_at")
+  variant               SellMobileVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  city                  SellMobileCity @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  createdBy             User @relation("SellMobileObservationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy            User? @relation("SellMobileObservationApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  reviewedBy            User? @relation("SellMobileObservationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([variantId, cityId, approvalStatus, observedAt])
+  @@index([kind, observedAt])
+  @@map("sell_mobile_market_observations")
+}
+
+model SellMobilePricingPolicy {
+  id                        String   @id @default("global") @db.VarChar(40)
+  version                   Int      @default(1)
+  repairCostInPaise         Int      @map("repair_cost_in_paise")
+  logisticsCostInPaise      Int      @map("logistics_cost_in_paise")
+  businessMarginBasisPoints Int      @map("business_margin_basis_points")
+  conditionAdjustments      Json     @map("condition_adjustments")
+  minimumEvidenceCount      Int      @map("minimum_evidence_count")
+  minimumConfidence         Int      @default(50) @map("minimum_confidence")
+  freshnessDays             Int      @map("freshness_days")
+  approvalStatus            SellMobileApprovalStatus @default(PENDING) @map("approval_status")
+  approvalReason            String?  @map("approval_reason") @db.VarChar(500)
+  approvedById              String?  @map("approved_by_id")
+  approvedAt                DateTime? @map("approved_at")
+  reviewedById              String?  @map("reviewed_by_id")
+  reviewedAt                DateTime? @map("reviewed_at")
+  createdById               String   @map("created_by_id")
+  createdAt                 DateTime @default(now()) @map("created_at")
+  updatedAt                 DateTime @updatedAt @map("updated_at")
+  createdBy                 User @relation("SellMobilePricingPolicyCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy                User? @relation("SellMobilePricingPolicyApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  reviewedBy                User? @relation("SellMobilePricingPolicyReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@map("sell_mobile_pricing_policies")
+}
+
+model SellMobileFeatureState {
+  key                       String   @id @default("global") @db.VarChar(40)
+  customerJourneyEnabled    Boolean  @default(false) @map("customer_journey_enabled")
+  numericValuationEnabled   Boolean  @default(false) @map("numeric_valuation_enabled")
+  updatedAt                 DateTime @updatedAt @map("updated_at")
+
+  @@map("sell_mobile_feature_state")
+}

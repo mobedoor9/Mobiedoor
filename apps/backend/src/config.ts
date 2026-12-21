@@ -65,9 +65,14 @@ const { frontendUrl: parsedFrontendUrl, frontendOrigins } = resolveFrontendOrigi
   isProduction,
   process.env.FRONTEND_ALLOWED_ORIGINS,
 );
-if (isProduction && databaseUrl && !databaseUrl.startsWith("mysql://")) {
-  throw new Error("DATABASE_URL must be a MySQL connection URL in production.");
+if (
+  isProduction &&
+  databaseUrl &&
+  !/^(mysql|postgres|postgresql):\/\//i.test(databaseUrl)
+) {
+  throw new Error("DATABASE_URL must be a valid database connection URL in production.");
 }
+
 
 export const config = {
   isProduction,

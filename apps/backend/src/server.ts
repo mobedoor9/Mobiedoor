@@ -257,17 +257,18 @@ app.get("/ready", async (_request, response, next) => {
   try {
     await retryPrismaRead(() => prisma.$queryRaw`SELECT 1`);
     const tables = await prisma.$queryRaw<Array<{ tableName: string }>>`
-      SELECT TABLE_NAME AS tableName
-      FROM information_schema.TABLES
-      WHERE TABLE_SCHEMA = DATABASE()
-        AND TABLE_NAME IN (
-          'sell_mobile_brands',
-          'sell_mobile_models',
-          'sell_mobile_variants',
-          'sell_mobile_cities',
-          'sell_mobile_questionnaire_versions',
-          'sell_mobile_feature_state'
-        )
+  SELECT table_name AS "tableName"
+FROM information_schema.tables
+WHERE table_schema = current_schema()
+  AND table_name IN (
+    'sell_mobile_brands',
+    'sell_mobile_models',
+    'sell_mobile_variants',
+    'sell_mobile_cities',
+    'sell_mobile_questionnaire_versions',
+    'sell_mobile_feature_state'
+  )
+
     `;
     if (tables.length !== 6) {
       logger.error("Sell Mobile database schema is not ready", undefined, {

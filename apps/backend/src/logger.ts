@@ -2,7 +2,7 @@ type LogFields = Record<string, string | number | boolean | undefined>;
 
 function redact(value: string) {
   return value
-    .replace(/mysql:\/\/[^\s]+/gi, "mysql://[redacted]")
+    .replace(/(?:mysql|postgres(?:ql)?:\/\/[^\s]+)/gi, "[database-url redacted]")
     .replace(/(authorization|cookie|set-cookie|token|password|secret)=?[^\s,;]*/gi, "$1=[redacted]");
 }
 

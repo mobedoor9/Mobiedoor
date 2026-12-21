@@ -844,7 +844,7 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
       if (removesLastPrivilegedAccount) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) {
@@ -881,7 +881,7 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
       if (user.role === UserRole.ADMIN && user.isActive) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };

@@ -12,14 +12,15 @@ import { app, generateCloudinarySignature, getCloudinaryErrorDetails, getDatabas
 import { hashPassword } from "./auth.js";
 import { assertLocalDevelopmentDatabaseUrl, config } from "./config.js";
 import { prisma } from "./lib/prisma.js";
-import { logger } from "./logger.js";
+import { ResendApiError } from "./inquiry-notifications.js";
 
 const { ownerInquiryNotificationMock } = vi.hoisted(() => ({
   ownerInquiryNotificationMock: vi.fn(),
 }));
-vi.mock("./inquiry-notifications.js", () => ({
-  sendOwnerInquiryNotification: ownerInquiryNotificationMock,
-}));
+vi.mock("./inquiry-notifications.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./inquiry-notifications.js")>();
+  return { ...actual, sendOwnerInquiryNotification: ownerInquiryNotificationMock };
+});
 
 vi.mock("./auth.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./auth.js")>();
@@ -672,8 +673,12 @@ describe("public API security and contracts", () => {
       id: "contact-provider-failure",
       createdAt: new Date("2026-03-01T10:30:00.000Z"),
     } as never);
-    ownerInquiryNotificationMock.mockReset().mockRejectedValue(new Error("provider unavailable"));
-    const logError = vi.spyOn(logger, "error").mockImplementation(() => {});
+    ownerInquiryNotificationMock.mockReset().mockRejectedValue(new ResendApiError(400, {
+      code: "invalid_from",
+      name: "validation_error",
+      message: "The sender domain is not verified.",
+    }));
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     try {
       const response = await request(app).post("/enquiries").send({
@@ -687,11 +692,29 @@ describe("public API security and contracts", () => {
       expect(response.body.data.id).toBe("contact-provider-failure");
       expect(contactCreate).toHaveBeenCalledOnce();
       expect(ownerInquiryNotificationMock).toHaveBeenCalledOnce();
-      expect(logError).toHaveBeenCalledWith(
-        "Owner inquiry notification failed after inquiry persistence",
-        expect.objectContaining({ message: "provider unavailable" }),
-        { inquiryId: "contact-provider-failure", inquiryCategory: "General contact" },
-      );
+      expect(logError).toHaveBeenCalledOnce();
+      const logEntry = JSON.parse(String(logError.mock.calls[0][0])) as Record<string, unknown>;
+      expect(logEntry).toMatchObject({
+        level: "error",
+        message: "Owner inquiry notification failed after inquiry persistence",
+        inquiryId: "contact-provider-failure",
+        inquiryCategory: "General contact",
+        httpStatus: 400,
+        providerErrorCode: "invalid_from",
+        providerErrorName: "validation_error",
+        providerErrorMessage: "The sender domain is not verified.",
+      });
+      expect(logEntry.timestamp).toEqual(expect.any(String));
+      const serializedLog = JSON.stringify(logEntry);
+      expect(serializedLog).not.toContain("test-resend-key");
+      expect(serializedLog).not.toContain("Authorization");
+      expect(serializedLog).not.toContain("Bearer");
+      expect(serializedLog).not.toContain("Sample Failure Customer");
+      expect(serializedLog).not.toContain("failure@example.test");
+      expect(serializedLog).not.toContain("+1 555 010 0203");
+      expect(serializedLog).not.toContain("A sample enquiry whose email provider will fail.");
+      expect(serializedLog).not.toContain("notifications@mobedoor.com");
+      expect(serializedLog).not.toContain("mobiedoor3@gmail.com");
     } finally {
       contactCreate.mockRestore();
       ownerInquiryNotificationMock.mockReset();

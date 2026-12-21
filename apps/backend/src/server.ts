@@ -14,7 +14,7 @@ import { prisma } from "./lib/prisma.js";
 import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
-import { sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
+import { ResendApiError, sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
@@ -345,9 +345,16 @@ async function notifyInquiryOwner(inquiry: OwnerInquiryNotification) {
       providerEmailId,
     });
   } catch (error) {
-    logger.error("Owner inquiry notification failed after inquiry persistence", error, {
+    const providerError = error instanceof ResendApiError ? error.providerError : undefined;
+    logger.error("Owner inquiry notification failed after inquiry persistence", undefined, {
       inquiryId: inquiry.id,
       inquiryCategory: inquiry.category,
+      ...(error instanceof ResendApiError ? {
+        httpStatus: error.httpStatus,
+        providerErrorCode: providerError?.code,
+        providerErrorName: providerError?.name,
+        providerErrorMessage: providerError?.message,
+      } : {}),
     });
   }
 }

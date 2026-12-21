@@ -580,6 +580,7 @@ describe("public API security and contracts", () => {
     const write = vi.spyOn(prisma.contactEnquiry, "create").mockRejectedValue(
       new Prisma.PrismaClientInitializationError("temporary connection failure", "6.19.3", "P1001"),
     );
+    ownerInquiryNotificationMock.mockReset();
     try {
       const response = await request(app).post("/enquiries").send({
         name: "Test User",
@@ -589,8 +590,10 @@ describe("public API security and contracts", () => {
       });
       expect(response.status).toBe(503);
       expect(write).toHaveBeenCalledOnce();
+      expect(ownerInquiryNotificationMock).not.toHaveBeenCalled();
     } finally {
       write.mockRestore();
+      ownerInquiryNotificationMock.mockReset();
     }
   });
 
@@ -1536,6 +1539,7 @@ describe("other mutation rate limiters", () => {
       user: { id: "shared-ip-registration", name: "New Customer", email: "new@example.test", role: "CUSTOMER" },
       token: "shared-ip-session-token",
     } as never);
+    ownerInquiryNotificationMock.mockReset();
 
     try {
       await withProxyTrust(1, async () => {
@@ -1551,9 +1555,11 @@ describe("other mutation rate limiters", () => {
 
         expect(responses.map(response => response.status)).toEqual([201, 201, 201]);
         expect(transaction).toHaveBeenCalledTimes(3);
+        expect(ownerInquiryNotificationMock).not.toHaveBeenCalled();
       });
     } finally {
       transaction.mockRestore();
+      ownerInquiryNotificationMock.mockReset();
     }
   });
 

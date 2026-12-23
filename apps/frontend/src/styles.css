@@ -3291,10 +3291,35 @@ h1, h2, h3 { color: var(--brand-navy); }
 .enquiry-message-full summary { width: fit-content; color: #355ec7; cursor: pointer; font-size: 11px; font-weight: 700; }
 .enquiry-message-full p { margin-top: 6px; }
 
+.export-download { position: relative; }
+.export-download > button { display: inline-flex; align-items: center; gap: 7px; }
+.export-download-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; display: grid; min-width: 190px; padding: 5px; border: 1px solid #dce3f2; border-radius: 9px; background: #fff; box-shadow: 0 10px 24px rgba(32, 49, 88, .16); }
+.export-download-menu button { border: 0; border-radius: 6px; background: transparent; color: #34415d; padding: 10px 12px; text-align: left; font-size: 12px; }
+.export-download-menu button:hover:not(:disabled) { background: #f0f4ff; }
+.export-download-menu button:disabled { opacity: .6; cursor: wait; }
+.account-deactivation-panel {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 24px;
+}
+.account-deactivation-panel h2 { margin-bottom: 8px; font-size: 24px; }
+.account-deactivation { display: grid; width: min(100%, 520px); gap: 12px; }
+.account-deactivation label { display: grid; gap: 7px; color: #52627e; font-size: 12px; font-weight: 700; }
+.account-deactivation input { min-height: 42px; border: 1px solid #dce3f2; border-radius: 9px; padding: 0 12px; }
+.account-deactivation-actions { display: flex; justify-content: flex-end; gap: 9px; }
+.employee-profile p { display: flex; justify-content: space-between; gap: 20px; margin: 0; padding: 11px 0; border-bottom: 1px solid #e8edf8; color: #5e6b86; }
+.employee-profile p:last-child { border-bottom: 0; }
+.employee-profile strong { color: #223253; }
+.delete-confirm { min-height: 40px; border: 1px solid #be394c; border-radius: 9px; background: linear-gradient(105deg, #c94354, #ab3449); color: #fff; padding: 0 15px; font-weight: 700; }
+
 @media (max-width: 800px) {
+  .operations-toolbar { flex-wrap: wrap; }
   .enquiry-row { grid-template-columns: minmax(0, 1fr) minmax(125px, .65fr); }
   .enquiry-row .enquiry-details, .enquiry-row .enquiry-note-action { grid-column: 1 / -1; }
   .enquiry-row > select { grid-column: 2; grid-row: 2; }
+  .account-deactivation-panel { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 520px) {
   .operations-panel { overflow-x: visible; }

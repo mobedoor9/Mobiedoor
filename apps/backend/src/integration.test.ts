@@ -328,6 +328,74 @@ if (!testDatabaseUrl) {
       expect(await prisma.session.count({ where: { userId: users.inactive.id } })).toBe(0);
     });
 
+    it("deactivates a customer after password reauthentication, revokes sessions, and preserves account history", async () => {
+      const customerPassword = password;
+      const customer = await prisma.user.create({
+        data: {
+          name: `${fixturePrefix} Deactivation Customer`,
+          email: `${fixturePrefix}-deactivation@example.test`,
+          passwordHash: await hashPassword(customerPassword),
+          role: "CUSTOMER",
+        },
+        select: { id: true, name: true, email: true },
+      });
+      fixtureIds.userIds.push(customer.id);
+      const enquiry = await prisma.contactEnquiry.create({
+        data: {
+          name: customer.name,
+          email: customer.email,
+          phoneNumber: "9999999999",
+          message: "Preserve this enquiry after account deactivation.",
+        },
+        select: { id: true },
+      });
+      enquiryIds.push(enquiry.id);
+
+      const firstDevice = await login(customer.email);
+      const secondDevice = await login(customer.email);
+      expect(await prisma.session.count({ where: { userId: customer.id } })).toBe(2);
+
+      const wrongPassword = await firstDevice.post("/auth/deactivate").send({ password: "incorrect-customer-password-2026!" });
+      expect(wrongPassword.status).toBe(401);
+      expect(wrongPassword.body.error.code).toBe("INVALID_CREDENTIALS");
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: customer.id }, select: { isActive: true } })).isActive).toBe(true);
+      expect(await prisma.session.count({ where: { userId: customer.id } })).toBe(2);
+      expect(await prisma.activityLog.count({ where: { userId: customer.id, action: "DEACTIVATE" } })).toBe(0);
+
+      const deactivated = await firstDevice.post("/auth/deactivate").send({ password: customerPassword });
+      expect(deactivated.status).toBe(204);
+      expect(deactivated.headers["set-cookie"][0]).toContain("Max-Age=0");
+
+      expect(await prisma.user.findUniqueOrThrow({
+        where: { id: customer.id },
+        select: { name: true, email: true, role: true, isActive: true },
+      })).toEqual({ name: customer.name, email: customer.email, role: "CUSTOMER", isActive: false });
+      expect(await prisma.session.count({ where: { userId: customer.id } })).toBe(0);
+      expect((await firstDevice.get("/auth/me")).status).toBe(401);
+      expect((await secondDevice.get("/auth/me")).status).toBe(401);
+
+      const subsequentLogin = await request(app).post("/auth/login").send({
+        email: customer.email,
+        password: customerPassword,
+      });
+      expect(subsequentLogin.status).toBe(403);
+      expect(subsequentLogin.body.error.code).toBe("ACCOUNT_INACTIVE");
+      expect(subsequentLogin.headers["set-cookie"]).toBeUndefined();
+      expect(await prisma.session.count({ where: { userId: customer.id } })).toBe(0);
+
+      expect(await prisma.activityLog.count({
+        where: { userId: customer.id, action: "DEACTIVATE", entity: "ACCOUNT", entityId: customer.id },
+      })).toBe(1);
+      expect(await prisma.contactEnquiry.findUniqueOrThrow({
+        where: { id: enquiry.id },
+        select: { name: true, email: true, message: true },
+      })).toEqual({
+        name: customer.name,
+        email: customer.email,
+        message: "Preserve this enquiry after account deactivation.",
+      });
+    }, 10_000);
+
     it("gives Founder and Admin equivalent product and inventory permissions", async () => {
       for (const [role, email] of [["founder", users.founder.email], ["admin", users.admin.email]] as const) {
         const agent = await login(email);
@@ -598,22 +666,114 @@ if (!testDatabaseUrl) {
 
     it("limits staff management to operational roles and protects Founder accounts", async () => {
       const agent = await login(users.founder.email);
+      const administrator = await login(users.admin.email);
       const listed = await agent.get("/admin/staff");
       expect(listed.status).toBe(200);
-      expect(listed.body.data.every((user: { role: string }) => ["ADMIN", "STAFF"].includes(user.role))).toBe(true);
+      expect(listed.body.data.every((user: { role: string }) => ["FOUNDER", "ADMIN", "STAFF"].includes(user.role))).toBe(true);
       expect(listed.body.data.some((user: { id: string }) => user.id === users.customer.id)).toBe(false);
-      expect(listed.body.data.some((user: { id: string }) => user.id === users.founder.id)).toBe(false);
-      expect((await (await login(users.admin.email)).get("/admin/staff")).status).toBe(200);
+      expect(listed.body.data.some((user: { id: string }) => user.id === users.founder.id)).toBe(true);
+      expect((await administrator.get("/admin/staff")).status).toBe(200);
 
       const escalateCustomer = await agent.patch(`/admin/staff/${users.customer.id}`).send({ role: "ADMIN" });
       expect(escalateCustomer.status).toBe(404);
       expect((await prisma.user.findUniqueOrThrow({ where: { id: users.customer.id }, select: { role: true } })).role).toBe("CUSTOMER");
 
-      const deactivateFounder = await agent.patch(`/admin/staff/${users.founder.id}`).send({ isActive: false });
+      const deactivateFounder = await administrator.patch(`/admin/staff/${users.founder.id}`).send({ isActive: false });
       expect(deactivateFounder.status).toBe(403);
+      expect(deactivateFounder.body.error.code).toBe("FOUNDER_PROTECTED");
       expect((await prisma.user.findUniqueOrThrow({ where: { id: users.founder.id }, select: { isActive: true } })).isActive).toBe(true);
-      const deleteFounder = await agent.delete(`/admin/staff/${users.founder.id}`);
+      const deleteFounder = await administrator.delete(`/admin/staff/${users.founder.id}`);
       expect(deleteFounder.status).toBe(403);
+      expect(deleteFounder.body.error.code).toBe("FOUNDER_PROTECTED");
+    });
+
+    it("allows only Founders to create or promote Founder accounts", async () => {
+      const founder = await login(users.founder.email);
+      const admin = await login(users.admin.email);
+      const founderFixtureIds: string[] = [];
+      try {
+        const created = await founder.post("/admin/staff").send({
+          name: `${fixturePrefix} New Founder`,
+          email: `${fixturePrefix}-new-founder@example.test`,
+          password,
+          role: "FOUNDER",
+        });
+        if (typeof created.body.data?.id === "string") {
+          fixtureIds.userIds.push(created.body.data.id);
+          founderFixtureIds.push(created.body.data.id);
+        }
+        expect(created.status).toBe(201);
+        expect(created.body.data.role).toBe("FOUNDER");
+        expect(await prisma.user.findUniqueOrThrow({
+          where: { id: created.body.data.id },
+          select: { role: true, email: true },
+        })).toEqual({ role: "FOUNDER", email: `${fixturePrefix}-new-founder@example.test` });
+
+        const staff = await founder.post("/admin/staff").send({
+          name: `${fixturePrefix} Promoted Founder`,
+          email: `${fixturePrefix}-promoted-founder@example.test`,
+          password,
+          role: "STAFF",
+        });
+        if (typeof staff.body.data?.id === "string") {
+          fixtureIds.userIds.push(staff.body.data.id);
+          founderFixtureIds.push(staff.body.data.id);
+        }
+        expect(staff.status).toBe(201);
+        const promoted = await founder.patch(`/admin/staff/${staff.body.data.id}`).send({ role: "FOUNDER" });
+        expect(promoted.status).toBe(200);
+        expect(promoted.body.data.role).toBe("FOUNDER");
+        expect((await prisma.user.findUniqueOrThrow({ where: { id: staff.body.data.id }, select: { role: true } })).role).toBe("FOUNDER");
+
+        const listed = await founder.get("/admin/staff");
+        expect(listed.body.data.some((user: { id: string }) => user.id === created.body.data.id)).toBe(true);
+        expect(listed.body.data.some((user: { id: string }) => user.id === staff.body.data.id)).toBe(true);
+
+        const adminTarget = await founder.post("/admin/staff").send({
+          name: `${fixturePrefix} Admin Promotion Target`,
+          email: `${fixturePrefix}-admin-promotion-target@example.test`,
+          password,
+          role: "STAFF",
+        });
+        if (typeof adminTarget.body.data?.id === "string") fixtureIds.userIds.push(adminTarget.body.data.id);
+        expect(adminTarget.status).toBe(201);
+        const denied = await admin.post("/admin/staff").send({
+          name: `${fixturePrefix} Unauthorized Founder`,
+          email: `${fixturePrefix}-unauthorized-founder@example.test`,
+          password,
+          role: "FOUNDER",
+        });
+        expect(denied.status).toBe(403);
+        expect(denied.body.error.code).toBe("FOUNDER_ROLE_FORBIDDEN");
+        expect(await prisma.user.count({ where: { email: `${fixturePrefix}-unauthorized-founder@example.test` } })).toBe(0);
+
+        const deniedAdminPromotion = await admin.patch(`/admin/staff/${adminTarget.body.data.id}`).send({ role: "FOUNDER" });
+        expect(deniedAdminPromotion.status).toBe(403);
+        expect(deniedAdminPromotion.body.error.code).toBe("FOUNDER_ROLE_FORBIDDEN");
+        expect((await prisma.user.findUniqueOrThrow({
+          where: { id: adminTarget.body.data.id },
+          select: { role: true },
+        })).role).toBe("STAFF");
+
+        const staffAgent = await login(users.staff.email);
+        const deniedStaffCreation = await staffAgent.post("/admin/staff").send({
+          name: `${fixturePrefix} Staff-Created Founder`,
+          email: `${fixturePrefix}-staff-created-founder@example.test`,
+          password,
+          role: "FOUNDER",
+        });
+        expect(deniedStaffCreation.status).toBe(403);
+        expect(await prisma.user.count({ where: { email: `${fixturePrefix}-staff-created-founder@example.test` } })).toBe(0);
+
+        const deniedStaffPromotion = await staffAgent.patch(`/admin/staff/${adminTarget.body.data.id}`).send({ role: "FOUNDER" });
+        expect(deniedStaffPromotion.status).toBe(403);
+        expect((await prisma.user.findUniqueOrThrow({
+          where: { id: adminTarget.body.data.id },
+          select: { role: true },
+        })).role).toBe("STAFF");
+      } finally {
+        await prisma.user.updateMany({ where: { id: { in: founderFixtureIds } }, data: { isActive: false } });
+      }
     });
 
     it("deletes individual enquiries from each supported management queue", async () => {

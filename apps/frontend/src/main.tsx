@@ -23,8 +23,9 @@ import { CatalogueCacheStatus, CataloguePagination, CatalogueSkeletonGrid, Catal
 import { VerifiedBadge } from "./verified-badge";
 import { CATEGORY_IMAGES, HERO_IMAGES } from "./config/homepageImages";
 import { optimizedProductImageUrl, PRODUCT_IMAGE_FALLBACK } from "./image-url";
-import { apiRequest, describeApiError, type ApiEnvelope } from "./api-client";
+import { apiRequest, describeApiError, getApiRequestUrl, type ApiEnvelope } from "./api-client";
 import { AdminEnquiryDetails, type AdminEnquiry } from "./admin-enquiry";
+import { accountNavigationLabel, CUSTOMER_ACCOUNT_WELCOME } from "./account-display";
 import {
   AUTH_USER_QUERY_KEY,
   authenticationErrorMessage,
@@ -44,6 +45,7 @@ import {
   readCatalogueInitialData,
 } from "./catalogue-service";
 import "./styles.css";
+import { OFFICIAL_SOCIAL_LINKS } from "./social-links";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -244,7 +246,7 @@ function Header() {
       </div>
       <form className="nav-search" role="search" onSubmit={submitSearch}><Search size={16} aria-hidden="true" /><input value={search} onChange={event => setSearch(event.target.value)} aria-label="Search devices" placeholder="Search devices" /><button type="submit" aria-label="Submit device search"><ArrowRight size={15} /></button></form>
       <Link className="nav-cta" to="/trade-in" onClick={() => setOpen(false)}>Trade in <ArrowRight size={15} /></Link>
-      {authState.status === "authenticated" ? <><Link className="nav-account" to={authState.user.role === "CUSTOMER" ? "/account" : authState.user.role === "STAFF" ? "/staff" : "/admin"} onClick={() => setOpen(false)}>{authState.user.name} <LayoutDashboard size={15} /></Link><button className="nav-logout" type="button" onClick={() => logout.mutate()} disabled={logout.isPending}>{logout.isPending ? "Signing out..." : "Logout"}</button></> : authState.status === "unavailable" ? <AuthStatusUnavailable isRetrying={me.isFetching} onRetry={() => { void me.refetch(); }} /> : authState.status === "unauthenticated" ? <><Link className="nav-auth" to="/login" onClick={() => setOpen(false)}>Sign In</Link><Link className="nav-cta" to="/register" onClick={() => setOpen(false)}>Register <ArrowRight size={15} /></Link></> : null}
+      {authState.status === "authenticated" ? <><Link className="nav-account" to={authState.user.role === "CUSTOMER" ? "/account" : authState.user.role === "STAFF" ? "/staff" : "/admin"} onClick={() => setOpen(false)}>{accountNavigationLabel(authState.user.role, authState.user.name)} <LayoutDashboard size={15} /></Link><button className="nav-logout" type="button" onClick={() => logout.mutate()} disabled={logout.isPending}>{logout.isPending ? "Signing out..." : "Logout"}</button></> : authState.status === "unavailable" ? <AuthStatusUnavailable isRetrying={me.isFetching} onRetry={() => { void me.refetch(); }} /> : authState.status === "unauthenticated" ? <><Link className="nav-auth" to="/login" onClick={() => setOpen(false)}>Sign In</Link><Link className="nav-cta" to="/register" onClick={() => setOpen(false)}>Register <ArrowRight size={15} /></Link></> : null}
     </nav>
     <button className="menu-toggle" type="button" aria-controls="primary-navigation" aria-expanded={open} onClick={() => setOpen(!open)} aria-label={open ? "Close menu" : "Open menu"}>{open ? <X /> : <Menu />}</button>
   </div></header>;
@@ -252,7 +254,7 @@ function Header() {
 
 function Footer() {
   return <footer className="footer"><div className="container footer-grid">
-    <div><Logo /><p className="footer-intro">Refurbished devices, clear listing details, and a second life for good technology.</p><div className="socials"><a href="https://instagram.com" aria-label="Instagram"><Instagram size={17} /></a><a href="https://linkedin.com" aria-label="LinkedIn"><Linkedin size={17} /></a><a href="https://youtube.com" aria-label="YouTube"><Youtube size={17} /></a><a href="https://facebook.com" aria-label="Facebook"><Facebook size={17} /></a></div></div>
+    <div><Logo /><p className="footer-intro">Refurbished devices, clear listing details, and a second life for good technology.</p><div className="socials"><a href={OFFICIAL_SOCIAL_LINKS.instagram.href} target={OFFICIAL_SOCIAL_LINKS.instagram.target} rel={OFFICIAL_SOCIAL_LINKS.instagram.rel} aria-label="Instagram"><Instagram size={17} /></a><a href={OFFICIAL_SOCIAL_LINKS.linkedin.href} target={OFFICIAL_SOCIAL_LINKS.linkedin.target} rel={OFFICIAL_SOCIAL_LINKS.linkedin.rel} aria-label="LinkedIn"><Linkedin size={17} /></a><a href="https://youtube.com" aria-label="YouTube"><Youtube size={17} /></a><a href="https://facebook.com" aria-label="Facebook"><Facebook size={17} /></a></div></div>
     <div><h3>Explore</h3><Link to="/about">Our story</Link><Link to="/services">What we do</Link><Link to={SHOP_ROUTE}>Shop devices</Link><Link to="/how-it-works">How it works</Link></div>
     <div><h3>Support</h3><Link to="/contact">Contact us</Link><Link to="/sell-mobile">Sell your mobile</Link><Link to="/trade-in">Trade in a device</Link><Link to="/partnership">Partner with Mobedoor</Link></div>
     <div><h3>Stay in the loop</h3><p className="footer-small">Newsletter signup is not configured yet. For device or order questions, contact our team.</p><FooterContactLink /></div>
@@ -1125,11 +1127,43 @@ function Account() {
   if (authState.status === "unauthenticated") return <Navigate to="/login" replace />;
   if (authState.status === "unavailable") return <AuthUnavailable onRetry={() => { void me.refetch(); }} />;
   if (authState.user.role !== "CUSTOMER") return <Navigate to="/login" replace />;
-  return <Layout>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}<PageIntro eyebrow="Your account" title={`Welcome, ${authState.user.name}.`} text="Your Mobedoor customer account is ready. Browse verified devices or get in touch with our team." /><section className="section"><div className="container"><Button to="/products">Shop devices</Button></div></section></Layout>;
+  return <Layout>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}<PageIntro eyebrow="Your account" title={CUSTOMER_ACCOUNT_WELCOME} text="Your Mobedoor customer account is ready. Browse verified devices or get in touch with our team." /><section className="section"><div className="container"><Button to="/products">Shop devices</Button><AccountDeactivation variant="customer" /></div></section></Layout>;
 }
 
 type DeleteTarget = { path: string; label: string };
 type DeleteNoticeState = { message: string; error: boolean };
+
+function AccountDeactivation({ variant = "employee" }: { variant?: "customer" | "employee" }) {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const deactivate = useMutation({
+    mutationFn: () => apiRequest<null>("/auth/deactivate", { method: "POST", body: JSON.stringify({ password }) }),
+    onSuccess: () => {
+      clearAuthenticatedQueryCache(queryClient);
+      navigate("/login", { replace: true, state: { message: "Your account has been deactivated." } });
+    },
+    onError: (reason: Error) => setError(reason.message),
+  });
+  const panelClass = `account-deactivation-panel${variant === "employee" ? " admin-panel" : " customer-account-deactivation"}`;
+  if (!open) return <section className={panelClass}><div><p className="eyebrow">Profile</p><h2>Delete your account</h2><p className="admin-muted">Deactivation revokes your sessions. Inquiry and audit history will be retained.</p></div><button type="button" className="delete-confirm" onClick={() => setOpen(true)}>Delete Account</button></section>;
+  return <section className={panelClass}><form className="account-deactivation" onSubmit={event => { event.preventDefault(); setError(""); deactivate.mutate(); }}><h2>Confirm account deactivation</h2><p className="admin-muted">Re-enter your password. This deactivates only your account and retains inquiry and audit history.</p><label>Password<input type="password" required minLength={10} value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label><div className="account-deactivation-actions"><button type="button" className="small-action" onClick={() => { setOpen(false); setPassword(""); setError(""); }} disabled={deactivate.isPending}>Cancel</button><button type="submit" className="delete-confirm" disabled={deactivate.isPending}>{deactivate.isPending ? "Deactivating..." : "Confirm deactivation"}</button></div>{error && <p className="form-status form-error" role="alert">{error}</p>}</form></section>;
+}
+
+function EmployeeProfile() {
+  const me = useAuthUserQuery();
+  const authState = resolveAuthQueryState(me);
+  useEffect(() => {
+    if (authState.status === "unauthenticated") clearPrivateDataAfterUnauthorized(me.error, queryClient);
+  }, [authState.status, me.error]);
+  if (authState.status === "loading") return <div className="admin-loading">Checking your session...</div>;
+  if (authState.status === "unauthenticated") return <Navigate to="/login" replace />;
+  if (authState.status === "unavailable") return <AuthUnavailable onRetry={() => { void me.refetch(); }} />;
+  if (authState.user.role === "CUSTOMER") return <Navigate to="/account" replace />;
+  const dashboardPath = authState.user.role === "STAFF" ? "/staff" : "/admin";
+  return <div className="admin-shell"><aside className="admin-sidebar"><Logo /><NavLink to={dashboardPath}>← Back to dashboard</NavLink></aside><main className="admin-main"><div className="admin-topbar"><div><p className="eyebrow">Profile</p><h1>Your profile.</h1></div></div>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}<section className="admin-panel employee-profile"><p><strong>Name</strong><span>{authState.user.name}</span></p><p><strong>Email</strong><span>{authState.user.email}</span></p><p><strong>Role</strong><span>{authState.user.role}</span></p></section><AccountDeactivation /></main></div>;
+}
 
 function DeleteConfirmation({ target, pending, onCancel, onConfirm }: { target: DeleteTarget | null; pending: boolean; onCancel: () => void; onConfirm: () => void }) {
   if (!target) return null;
@@ -1154,7 +1188,7 @@ function DeleteNotice({ notice }: { notice: DeleteNoticeState | null }) {
   </p>;
 }
 
-function AdminOperations({ canManage }: { canManage: boolean }) {
+function AdminOperations({ canManage, currentRole }: { canManage: boolean; currentRole: "FOUNDER" | "ADMIN" | "STAFF" | "CUSTOMER" }) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState("enquiries");
   const [status, setStatus] = useState("ALL");
@@ -1163,6 +1197,8 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
   const [note, setNote] = useState<Record<string, string>>({});
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<DeleteNoticeState | null>(null);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "xlsx" | null>(null);
   const endpoints = { enquiries: "/admin/enquiries", tradeins: "/admin/trade-ins", partnerships: "/admin/partnerships" };
   const [activityAction, setActivityAction] = useState("");
   const [activityUser, setActivityUser] = useState("");
@@ -1205,11 +1241,46 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
     setDeleteTarget({ path, label });
   };
   const tabs = [["enquiries", "Contact"], ["tradeins", "Trade-in"], ["partnerships", "Partnerships"], ["inventory", "Inventory"], ["history", "Inventory history"], ["activity", "Activity"], ["categories", "Categories"], ...(canManage ? [["staff", "Staff"], ["settings", "Content"]] : [])];
+  const downloadExport = async (format: "csv" | "xlsx") => {
+    const queue = tab === "tradeins" ? "trade" : tab === "partnerships" ? "partnership" : "contact";
+    const params = new URLSearchParams({ queue, format, ...(status !== "ALL" ? { status } : {}), ...(search ? { search } : {}) });
+    setDownloadOpen(false);
+    setDeleteNotice(null);
+    setExportingFormat(format);
+    try {
+      const response = await fetch(getApiRequestUrl(`/admin/enquiries/export?${params}`), { credentials: "include" });
+      if (!response.ok) {
+        let message = `The export failed with HTTP ${response.status}.`;
+        try {
+          const body = await response.json() as { error?: { message?: string } };
+          if (body.error?.message) message = body.error.message;
+        } catch {
+          message = `The export failed with HTTP ${response.status}; the error response could not be read.`;
+        }
+        setDeleteNotice({ message, error: true });
+        return;
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      const serverFilename = /filename="?([^";]+)"?/i.exec(response.headers.get("content-disposition") ?? "")?.[1];
+      anchor.href = objectUrl;
+      anchor.download = serverFilename ?? `${queue}-enquiries-${new Date().toISOString().slice(0, 10)}.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (reason) {
+      setDeleteNotice({ message: reason instanceof Error ? reason.message : "The export could not be created.", error: true });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
   return <section className="admin-panel operations-panel">
     <DeleteNotice notice={deleteNotice} />
     <div className="admin-tabs">{tabs.map(([key, label]) => <button type="button" className={tab === key ? "active" : ""} onClick={() => { setTab(key); setPage(1); }} key={key}>{label}</button>)}</div>
     {(tab in endpoints) && <>
-      <div className="operations-toolbar"><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, email or message" /><select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option>ALL</option><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select></div>
+      <div className="operations-toolbar"><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, email or message" /><select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option>ALL</option><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select>{canManage && <div className="export-download"><button type="button" className="small-action" aria-haspopup="menu" aria-expanded={downloadOpen} aria-controls="admin-export-options" onClick={() => setDownloadOpen(!downloadOpen)}>{exportingFormat ? "Preparing..." : "Download"} <ChevronDown size={14} /></button>{downloadOpen && <div id="admin-export-options" className="export-download-menu" role="menu"><button type="button" role="menuitem" disabled={exportingFormat !== null} onClick={() => void downloadExport("xlsx")}>Download as Excel (.xlsx)</button><button type="button" role="menuitem" disabled={exportingFormat !== null} onClick={() => void downloadExport("csv")}>Download as CSV (.csv)</button></div>}</div>}</div>
       <div className="admin-table">{list.isLoading ? <p className="admin-muted">Loading requests...</p> : list.data?.length ? list.data.map(item => {
         const label = item.name ?? item.customerName ?? item.companyName ?? "request";
         const categoryLabel = tab === "enquiries" ? "General contact" : tab === "tradeins" ? "Trade-in" : "Partnership";
@@ -1225,7 +1296,7 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
     {tab === "inventory" && <InventoryPanel products={inventory.data ?? []} adjust={adjust.mutate} canManage={canManage} onDelete={product => requestDelete(`/admin/products/${product.id}`, product.name)} />}
     {tab === "history" && <InventoryHistoryPanel history={history.data ?? []} canManage={canManage} onDelete={item => requestDelete(`/admin/inventory/history/${item.id}`, `inventory adjustment for ${item.product.name}`)} />}
     {tab === "activity" && <><div className="operations-toolbar"><input value={activityAction} onChange={event => setActivityAction(event.target.value)} placeholder="Action" /><input value={activityUser} onChange={event => setActivityUser(event.target.value)} placeholder="User ID" /><label>From <input type="date" value={activityFrom} onChange={event => setActivityFrom(event.target.value)} /></label><label>To <input type="date" value={activityTo} onChange={event => setActivityTo(event.target.value)} /></label></div><div className="admin-table">{(activity.data ?? []).map(item => <div className="admin-table-row activity-row" key={item.id}><span><strong>{item.action}</strong><small>{item.entity}</small></span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${item.action} activity record`} title="Delete activity record" onClick={() => requestDelete(`/admin/activity/${item.id}`, `${item.action} activity record`)}><Trash2 size={16} /></button>}</div>)}</div></>}
-    {tab === "staff" && canManage && <StaffPanel staff={staff.data ?? []} onDelete={user => requestDelete(`/admin/staff/${user.id}`, `staff account for ${user.name}`)} />}
+    {tab === "staff" && canManage && <StaffPanel staff={staff.data ?? []} founderEnabled={currentRole === "FOUNDER"} onDelete={user => requestDelete(`/admin/staff/${user.id}`, `staff account for ${user.name}`)} />}
     {tab === "categories" && <CategoryPanel categories={categories.data ?? []} canManage={canManage} onDelete={category => requestDelete(`/admin/categories/${category.id}`, `category ${category.name}`)} />}
     {tab === "settings" && canManage && <SettingsPanel settings={settings.data ?? []} onDelete={setting => requestDelete(`/admin/settings/${encodeURIComponent(setting.key)}`, `content setting ${setting.key}`)} />}
     <DeleteConfirmation target={deleteTarget} pending={remove.isPending} onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget) remove.mutate(deleteTarget); }} />
@@ -1240,13 +1311,13 @@ function InventoryHistoryPanel({ history, canManage, onDelete }: { history: Arra
   return <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Product</span><span>Adjustment</span><span>User</span><span>Timestamp</span><span>Reason</span></div>{history.length ? history.map(item => <div className="admin-table-row" key={item.id}><span>{item.product.name}<small>{item.product.sku ?? "No SKU"}</small></span><span className={item.quantity < 0 ? "low-stock" : "status-live"}>{item.quantity > 0 ? `+${item.quantity}` : item.quantity}</span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span><span className="history-reason-action"><span>{item.reason}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete inventory adjustment for ${item.product.name}`} title="Delete latest adjustment" onClick={() => onDelete(item)}><Trash2 size={16} /></button>}</span></div>) : <div className="admin-empty">No inventory adjustments recorded yet.</div>}</div>;
 }
 
-function StaffPanel({ staff, onDelete }: { staff: Array<{ id: string; name: string; email: string; role: string; isActive: boolean }>; onDelete: (user: { id: string; name: string }) => void }) {
+function StaffPanel({ staff, founderEnabled, onDelete }: { staff: Array<{ id: string; name: string; email: string; role: string; isActive: boolean }>; founderEnabled: boolean; onDelete: (user: { id: string; name: string }) => void }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "STAFF" });
   const save = useMutation({ mutationFn: () => apiRequest(`/admin/staff${editing ? `/${editing}` : ""}`, { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...form, ...(editing && !form.password ? { password: undefined } : {}) }) }), onSuccess: () => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); void queryClient.invalidateQueries({ queryKey: ["admin-staff"] }); } });
   const update = useMutation({ mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) => apiRequest(`/admin/staff/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) }), onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["admin-staff"] }) });
-  return <><form className="operations-toolbar" onSubmit={event => { event.preventDefault(); save.mutate(); }}><input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Full name" required minLength={2} /><input value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} placeholder="Email" type="email" required /><input value={form.password} onChange={event => setForm({ ...form, password: event.target.value })} placeholder={editing ? "New password (optional)" : "Password (10+ characters)"} type="password" minLength={editing ? 0 : 10} required={!editing} autoComplete="new-password" /><select value={form.role} onChange={event => setForm({ ...form, role: event.target.value })}><option>STAFF</option><option>ADMIN</option></select><button className="small-action" disabled={save.isPending}>{editing ? "Save changes" : "Create account"}</button>{editing && <button type="button" className="small-action" onClick={() => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); }}>Cancel</button>}</form>{save.isError && <p className="form-status form-error">{(save.error as Error).message}</p>}<div className="admin-table"><div className="admin-table-row admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Status</span><span>Action</span></div>{staff.map(user => <div className="admin-table-row" key={user.id}><span>{user.name}</span><span>{user.email}</span><span>{user.role}</span><span>{user.isActive ? "Active" : "Inactive"}</span><span className="staff-actions"><button className="small-action" onClick={() => { setEditing(user.id); setForm({ name: user.name, email: user.email, password: "", role: user.role }); }}>Edit</button><button className="small-action" onClick={() => update.mutate({ id: user.id, isActive: !user.isActive })}>{user.isActive ? "Deactivate" : "Activate"}</button><button type="button" className="icon-button delete-action" aria-label={`Delete staff account for ${user.name}`} title="Delete staff account" onClick={() => onDelete(user)}><Trash2 size={16} /></button></span></div>)}</div></>;
+  return <><form className="operations-toolbar" onSubmit={event => { event.preventDefault(); save.mutate(); }}><input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Full name" required minLength={2} /><input value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} placeholder="Email" type="email" required /><input value={form.password} onChange={event => setForm({ ...form, password: event.target.value })} placeholder={editing ? "New password (optional)" : "Password (10+ characters)"} type="password" minLength={editing ? 0 : 10} required={!editing} autoComplete="new-password" /><select value={form.role} onChange={event => setForm({ ...form, role: event.target.value })}><option>STAFF</option><option>ADMIN</option>{founderEnabled && <option>FOUNDER</option>}</select><button className="small-action" disabled={save.isPending}>{editing ? "Save changes" : "Create account"}</button>{editing && <button type="button" className="small-action" onClick={() => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); }}>Cancel</button>}</form>{save.isError && <p className="form-status form-error">{(save.error as Error).message}</p>}<div className="admin-table"><div className="admin-table-row admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Status</span><span>Action</span></div>{staff.map(user => <div className="admin-table-row" key={user.id}><span>{user.name}</span><span>{user.email}</span><span>{user.role}</span><span>{user.isActive ? "Active" : "Inactive"}</span><span className="staff-actions">{user.role === "FOUNDER" ? <span>Protected</span> : <><button className="small-action" onClick={() => { setEditing(user.id); setForm({ name: user.name, email: user.email, password: "", role: user.role }); }}>Edit</button><button className="small-action" onClick={() => update.mutate({ id: user.id, isActive: !user.isActive })}>{user.isActive ? "Deactivate" : "Activate"}</button><button type="button" className="icon-button delete-action" aria-label={`Delete staff account for ${user.name}`} title="Delete staff account" onClick={() => onDelete(user)}><Trash2 size={16} /></button></>}</span></div>)}</div></>;
 }
 function CategoryPanel({ categories, canManage, onDelete }: { categories: Array<{ id: string; name: string; isActive: boolean }>; canManage: boolean; onDelete: (category: { id: string; name: string }) => void }) {
   const queryClient = useQueryClient();
@@ -1280,7 +1351,7 @@ function AdminDashboard() {
   if (authState.user.role === "CUSTOMER") return <Navigate to="/account" replace />;
   const currentUser = authState.user;
   const stats = dashboard.data;
-  return <div className="admin-shell"><aside className="admin-sidebar"><Logo /><div className="admin-user"><span>{currentUser.name.slice(0, 1)}</span><div><strong>{currentUser.name}</strong><small>{currentUser.role}</small></div></div><nav><NavLink to="/admin" end><LayoutDashboard size={17} /> Overview</NavLink><a href="#products"><PackageCheck size={17} /> Products</a><a href="#operations"><CircleHelp size={17} /> Operations</a>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <a href="#operations"><Users size={17} /> Management</a>}</nav><button className="admin-logout" disabled={logout.isPending} onClick={() => logout.mutate()}><LogOut size={17} /> {logout.isPending ? "Signing out..." : "Sign out"}</button></aside><main className="admin-main"><div className="admin-topbar"><div><p className="eyebrow">Mobedoor operations</p><h1>Hello, {currentUser.name}.</h1></div><span className="secure-badge"><ShieldCheck size={15} /> Secure workspace</span></div>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}{dashboard.isLoading && <div className="admin-panel"><p className="admin-muted">Loading dashboard data...</p></div>}{dashboard.isError && <div className="admin-panel form-status form-error" role="alert">Dashboard data could not be loaded. Please refresh or sign in again.</div>}{!dashboard.isLoading && !dashboard.isError && <><div className="admin-stats">{[["Total products", stats?.totalProducts ?? 0], ["Published", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["New contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="admin-stat" key={label as string}><span>{label}</span><strong>{value}</strong></div>)}</div><section className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Live overview</p><h2>Business signals</h2></div></div><div className="admin-chart">{[["Published products", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["Contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="chart-row" key={label as string}><span>{label}</span><div className="chart-track"><i style={{ width: `${Math.min(100, Number(value) === 0 ? 0 : Math.max(8, Number(value) / Math.max(1, Number(stats?.inventoryUnits ?? 1)) * 100))}%` }} /></div><strong>{value}</strong></div>)}</div></section><section id="products" className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Catalogue</p><h2>Product inventory</h2></div>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <Button to="/admin/products/new"><Plus size={16} /> Add product</Button>}</div>{products.isLoading ? <p className="admin-muted">Loading products...</p> : products.isError ? <p className="form-status form-error" role="alert">Products could not be loaded.</p> : products.data?.length ? <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Product</span><span>SKU</span><span>Stock</span><span>Status</span><span>Action</span></div>{products.data.map(product => <div className="admin-table-row" key={product.id}><span><strong>{product.name}</strong><small>{product.brand} · {product.condition.replace("_", " ")}</small></span><span>{product.sku ?? "—"}</span><span>{product.stockQuantity}</span><span className={product.isPublished ? "status-live" : "status-draft"}>{product.isPublished ? "Published" : "Draft"}</span><span>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <><Link className="small-action" to={`/admin/products/${product.id}/edit`}>Edit</Link><button type="button" className="small-action" onClick={() => publishProduct.mutate({ id: product.id, isPublished: !product.isPublished })}>{product.isPublished ? "Unpublish" : "Publish"}</button><button type="button" className="icon-button" title="Delete product" onClick={() => { if (window.confirm("Delete this product?")) removeProduct.mutate(product.id); }}><Trash2 size={16} /></button></>}</span></div>)}</div> : <div className="admin-empty">No products have been created yet.</div>}</section><div id="operations"><AdminOperations canManage={currentUser.role === "ADMIN" || currentUser.role === "FOUNDER"} /></div></>}</main></div>;
+  return <div className="admin-shell"><aside className="admin-sidebar"><Logo /><Link to="/profile" className="admin-user" aria-label="Open profile"><span>{currentUser.name.slice(0, 1)}</span><div><strong>{currentUser.name}</strong><small>{currentUser.role}</small></div></Link><nav><NavLink to="/admin" end><LayoutDashboard size={17} /> Overview</NavLink><a href="#products"><PackageCheck size={17} /> Products</a><a href="#operations"><CircleHelp size={17} /> Operations</a>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <a href="#operations"><Users size={17} /> Management</a>}</nav><button className="admin-logout" disabled={logout.isPending} onClick={() => logout.mutate()}><LogOut size={17} /> {logout.isPending ? "Signing out..." : "Sign out"}</button></aside><main className="admin-main"><div className="admin-topbar"><div><p className="eyebrow">Mobedoor operations</p><h1>Hello, {currentUser.name}.</h1></div><span className="secure-badge"><ShieldCheck size={15} /> Secure workspace</span></div>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}{dashboard.isLoading && <div className="admin-panel"><p className="admin-muted">Loading dashboard data...</p></div>}{dashboard.isError && <div className="admin-panel form-status form-error" role="alert">Dashboard data could not be loaded. Please refresh or sign in again.</div>}{!dashboard.isLoading && !dashboard.isError && <><div className="admin-stats">{[["Total products", stats?.totalProducts ?? 0], ["Published", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["New contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="admin-stat" key={label as string}><span>{label}</span><strong>{value}</strong></div>)}</div><section className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Live overview</p><h2>Business signals</h2></div></div><div className="admin-chart">{[["Published products", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["Contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="chart-row" key={label as string}><span>{label}</span><div className="chart-track"><i style={{ width: `${Math.min(100, Number(value) === 0 ? 0 : Math.max(8, Number(value) / Math.max(1, Number(stats?.inventoryUnits ?? 1)) * 100))}%` }} /></div><strong>{value}</strong></div>)}</div></section><section id="products" className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Catalogue</p><h2>Product inventory</h2></div>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <Button to="/admin/products/new"><Plus size={16} /> Add product</Button>}</div>{products.isLoading ? <p className="admin-muted">Loading products...</p> : products.isError ? <p className="form-status form-error" role="alert">Products could not be loaded.</p> : products.data?.length ? <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Product</span><span>SKU</span><span>Stock</span><span>Status</span><span>Action</span></div>{products.data.map(product => <div className="admin-table-row" key={product.id}><span><strong>{product.name}</strong><small>{product.brand} · {product.condition.replace("_", " ")}</small></span><span>{product.sku ?? "—"}</span><span>{product.stockQuantity}</span><span className={product.isPublished ? "status-live" : "status-draft"}>{product.isPublished ? "Published" : "Draft"}</span><span>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <><Link className="small-action" to={`/admin/products/${product.id}/edit`}>Edit</Link><button type="button" className="small-action" onClick={() => publishProduct.mutate({ id: product.id, isPublished: !product.isPublished })}>{product.isPublished ? "Unpublish" : "Publish"}</button><button type="button" className="icon-button" title="Delete product" onClick={() => { if (window.confirm("Delete this product?")) removeProduct.mutate(product.id); }}><Trash2 size={16} /></button></>}</span></div>)}</div> : <div className="admin-empty">No products have been created yet.</div>}</section><div id="operations"><AdminOperations canManage={currentUser.role === "ADMIN" || currentUser.role === "FOUNDER"} currentRole={currentUser.role} /></div></>}</main></div>;
 }
 
 function AdminProductForm({ productId }: { productId?: string }) {
@@ -1378,7 +1449,7 @@ function ImageUpload({ initialUrl, onUploaded, onRemoved }: { initialUrl?: strin
   </div>;
 }
 
-function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
+function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/profile" element={<EmployeeProfile />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
 
 function AdminProductEdit() { const { productId } = useParams(); return <AdminProductForm productId={productId} />; }
 

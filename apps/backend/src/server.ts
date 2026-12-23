@@ -11,7 +11,7 @@ import { imageSize } from "image-size";
 import { z } from "zod";
 import { Prisma, ProductAvailability, UserRole } from "@prisma/client";
 import { prisma } from "./lib/prisma.js";
-import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
+import { cleanupExpiredSessions, clearSessionCookie, createSessionInTransaction, destroySession, hashPassword, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { ResendApiError, sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
@@ -19,6 +19,7 @@ import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
 import { HttpAiMarketValuationProvider, configureAiMarketValuationProvider } from "./sell-mobile/ai-market-valuation.js";
+import { createEnquiryCsv, createEnquiryXlsx, type EnquiryExportRow } from "./enquiry-export.js";
 
 const app = express();
 app.set("trust proxy", config.trustProxy);
@@ -170,8 +171,8 @@ function validateProductPrices(input: { priceInPaise?: number; originalPriceInPa
 const productSchema = productFieldsSchema.superRefine(validateProductPrices);
 const productUpdateSchema = productFieldsSchema.omit({ stockQuantity: true }).partial().superRefine(validateProductPrices);
 const statusSchema = z.object({ status: z.enum(["NEW", "IN_PROGRESS", "RESOLVED", "ARCHIVED"]).optional(), adminNotes: z.string().trim().max(5000).optional() }).refine(input => input.status !== undefined || input.adminNotes !== undefined, "A status or note is required.");
-const staffSchema = z.object({ name: z.string().trim().min(2).max(100), email: z.string().trim().email().max(254), password: z.string().min(10).max(200), role: z.enum(["ADMIN", "STAFF"]) });
-const staffUpdateSchema = z.object({ name: z.string().trim().min(2).max(100).optional(), email: z.string().trim().email().max(254).optional(), password: z.string().min(10).max(200).optional(), role: z.enum(["ADMIN", "STAFF"]).optional(), isActive: z.boolean().optional() });
+const staffSchema = z.object({ name: z.string().trim().min(2).max(100), email: z.string().trim().email().max(254), password: z.string().min(10).max(200), role: z.enum(["FOUNDER", "ADMIN", "STAFF"]) });
+const staffUpdateSchema = z.object({ name: z.string().trim().min(2).max(100).optional(), email: z.string().trim().email().max(254).optional(), password: z.string().min(10).max(200).optional(), role: z.enum(["FOUNDER", "ADMIN", "STAFF"]).optional(), isActive: z.boolean().optional() });
 const categorySchema = z.object({ name: z.string().trim().min(2).max(80), isActive: z.boolean().default(true) });
 const settingSchema = z.object({ value: z.string().trim().max(10000) });
 
@@ -496,7 +497,7 @@ app.post("/auth/setup", setupLimiter, async (request, response, next) => {
       });
       await transaction.initialSetupState.update({ where: { id: 1 }, data: { completedAt: new Date() } });
       return created;
-    });
+    }, { maxWait: 5_000 });
     response.status(201).json({ data: user, message: "Initial Founder account created. Please sign in." });
   } catch (error) {
     if (error instanceof SetupUnavailableError) {
@@ -536,6 +537,43 @@ app.post("/auth/logout", requireAuth, async (request, response, next) => {
   try { await destroySession(request, response); response.status(204).send(); } catch (error) { next(error); }
 });
 app.get("/auth/me", requireAuth, (request, response) => response.json({ data: request.user }));
+app.post("/auth/deactivate", requireAuth, async (request, response, next) => {
+  try {
+    const input = z.object({ password: z.string().min(10).max(200) }).parse(request.body);
+    const outcome = await prisma.$transaction(async transaction => {
+      const current = await transaction.user.findUnique({
+        where: { id: request.user!.id },
+        select: { id: true, passwordHash: true, role: true, isActive: true },
+      });
+      if (!current || !current.isActive) return { error: { status: 403, code: "ACCOUNT_INACTIVE", message: "This account is already inactive." } };
+      if (!(await verifyPassword(input.password, current.passwordHash))) {
+        return { error: { status: 401, code: "INVALID_CREDENTIALS", message: "The password is incorrect." } };
+      }
+      if (current.role === UserRole.FOUNDER || current.role === UserRole.ADMIN) {
+        const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM users
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          FOR UPDATE
+        `;
+        if (activePrivilegedUsers.length <= 1) {
+          return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };
+        }
+      }
+      await transaction.user.update({ where: { id: current.id }, data: { isActive: false } });
+      await transaction.session.deleteMany({ where: { userId: current.id } });
+      await transaction.activityLog.create({
+        data: { userId: current.id, action: "DEACTIVATE", entity: "ACCOUNT", entityId: current.id },
+      });
+      return { error: null };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (outcome.error) {
+      response.status(outcome.error.status).json({ error: { code: outcome.error.code, message: outcome.error.message } });
+      return;
+    }
+    clearSessionCookie(response);
+    response.status(204).send();
+  } catch (error) { next(error); }
+});
 
 app.post("/admin/product-images", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, productImageUpload.single("image"), async (request, response, next) => {
   try {
@@ -841,6 +879,64 @@ async function enquiryList(request: express.Request, response: express.Response,
 app.get("/admin/enquiries", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "contact"));
 app.get("/admin/trade-ins", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "trade"));
 app.get("/admin/partnerships", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "partnership"));
+
+async function getEnquiryExportRows(type: "contact" | "trade" | "partnership", status?: string, search?: string): Promise<EnquiryExportRow[]> {
+  const statusWhere = status ? { status: status as "NEW" | "IN_PROGRESS" | "RESOLVED" | "ARCHIVED" } : {};
+  if (type === "contact") {
+    const rows = await prisma.contactEnquiry.findMany({
+      where: { ...statusWhere, ...(search ? { OR: [{ name: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(row => ({
+      ID: row.id, Category: "General contact", Name: row.name, Email: row.email, "Phone number": row.phoneNumber,
+      Company: "", City: "", "Device brand": "", "Device model": "", "Device condition": "", "Purchase year": "",
+      Message: row.message, "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+    }));
+  }
+  if (type === "trade") {
+    const rows = await prisma.tradeInEnquiry.findMany({
+      where: { ...statusWhere, ...(search ? { OR: [{ customerName: { contains: search } }, { email: { contains: search } }, { deviceModel: { contains: search } }] } : {}) },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(row => ({
+      ID: row.id, Category: "Trade-in", Name: row.customerName, Email: row.email ?? "", "Phone number": row.phoneNumber,
+      Company: "", City: row.city, "Device brand": row.deviceBrand, "Device model": row.deviceModel,
+      "Device condition": row.deviceCondition, "Purchase year": row.purchaseYear ?? "", Message: row.additionalDescription ?? "",
+      "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+    }));
+  }
+  const rows = await prisma.partnershipEnquiry.findMany({
+    where: { ...statusWhere, ...(search ? { OR: [{ companyName: { contains: search } }, { contactName: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
+    orderBy: { createdAt: "desc" },
+  });
+  return rows.map(row => ({
+    ID: row.id, Category: "Partnership", Name: row.contactName, Email: row.email, "Phone number": row.phoneNumber,
+    Company: row.companyName, City: row.city, "Device brand": "", "Device model": "", "Device condition": "", "Purchase year": "",
+    Message: row.message, "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+  }));
+}
+
+app.get("/admin/enquiries/export", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = z.object({
+      queue: z.enum(["contact", "trade", "partnership"]).default("contact"),
+      format: z.enum(["csv", "xlsx"]).default("csv"),
+      status: z.enum(["NEW", "IN_PROGRESS", "RESOLVED", "ARCHIVED"]).optional(),
+      search: z.string().trim().max(100).optional(),
+    }).parse(request.query);
+    const rows = await getEnquiryExportRows(query.queue, query.status, query.search);
+    const filename = `${query.queue}-enquiries-${new Date().toISOString().slice(0, 10)}.${query.format}`;
+    if (query.format === "csv") {
+      response.setHeader("Content-Type", "text/csv; charset=utf-8");
+      response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      response.send(createEnquiryCsv(rows));
+      return;
+    }
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    response.send(createEnquiryXlsx(rows));
+  } catch (error) { next(error); }
+});
 app.patch("/admin/enquiries/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "contact"));
 app.patch("/admin/trade-ins/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "trade"));
 app.patch("/admin/partnerships/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "partnership"));
@@ -874,14 +970,27 @@ async function deleteEnquiry(request: express.Request, response: express.Respons
 }
 
 const staffSelect = { id: true, name: true, email: true, role: true, isActive: true, createdAt: true } as const;
-const operationalStaffRoles: UserRole[] = [UserRole.ADMIN, UserRole.STAFF];
+const operationalStaffRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN, UserRole.STAFF];
 app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (_request, response, next) => { try { response.json({ data: await prisma.user.findMany({ where: { role: { in: operationalStaffRoles } }, orderBy: { createdAt: "desc" }, select: staffSelect }) }); } catch (error) { next(error); } });
 app.post("/admin/staff", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
-  try { const input = staffSchema.parse(request.body); const user = await prisma.user.create({ data: { name: input.name, email: input.email, role: input.role, passwordHash: await hashPassword(input.password) }, select: staffSelect }); await recordActivity(request.user!.id, "CREATE", "STAFF", user.id); response.status(201).json({ data: user }); } catch (error) { next(error); }
+  try {
+    const input = staffSchema.parse(request.body);
+    if (input.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+      response.status(403).json({ error: { code: "FOUNDER_ROLE_FORBIDDEN", message: "Only a Founder may create a Founder account." } });
+      return;
+    }
+    const user = await prisma.user.create({ data: { name: input.name, email: input.email, role: input.role, passwordHash: await hashPassword(input.password) }, select: staffSelect });
+    await recordActivity(request.user!.id, "CREATE", "STAFF", user.id);
+    response.status(201).json({ data: user });
+  } catch (error) { next(error); }
 });
 app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
   try {
     const input = staffUpdateSchema.parse(request.body);
+    if (input.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+      response.status(403).json({ error: { code: "FOUNDER_ROLE_FORBIDDEN", message: "Only a Founder may grant the Founder role." } });
+      return;
+    }
     const { password, ...rest } = input;
     const userId = getParam(request, "id");
     const passwordHash = password ? await hashPassword(password) : undefined;

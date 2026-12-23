@@ -51,10 +51,14 @@ export function setSessionCookie(response: Response, token: string) {
   response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; ${cookieAttributes()}; Max-Age=${SESSION_TTL_MS / 1000}`);
 }
 
+export function clearSessionCookie(response: Response) {
+  response.setHeader("Set-Cookie", `${SESSION_COOKIE}=; ${cookieAttributes()}; Max-Age=0`);
+}
+
 export async function destroySession(request: Request, response: Response) {
   const token = readCookie(request, SESSION_COOKIE);
   if (token) await prisma.session.deleteMany({ where: { tokenHash: hashToken(token) } });
-  response.setHeader("Set-Cookie", `${SESSION_COOKIE}=; ${cookieAttributes()}; Max-Age=0`);
+  clearSessionCookie(response);
 }
 
 export async function loadUser(request: Request) {

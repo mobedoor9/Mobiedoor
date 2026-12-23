@@ -14,29 +14,37 @@ describe("integration test database URL validation", () => {
     );
   });
 
-  it.each(["localhost", "127.0.0.1", "[::1]"])("accepts local MySQL host %s for mobiedoor_test", host => {
-    const url = `mysql://${host}:3306/mobiedoor_test`;
-    expect(validateTestDatabaseUrl(url)).toBe(url);
+  it.each(["mobiedoor_test", "mobedoor_feature_test"])("accepts approved database %s on loopback MySQL", database => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+      const url = `mysql://${host}:3306/${database}`;
+      expect(validateTestDatabaseUrl(url)).toBe(url);
+    }
   });
 
   it("rejects remote hosts", () => {
-    expect(() => validateTestDatabaseUrl("mysql://db.example.com/mobiedoor_test"))
-      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test.");
+    expect(() => validateTestDatabaseUrl("mysql://db.example.com/mobedoor_feature_test"))
+      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test or mobedoor_feature_test.");
   });
 
-  it.each(["mobiedoor", "other_database"])("rejects database name %s", database => {
+  it.each([
+    "mobiedoor",
+    "mobiedoor_lifecycle_validation",
+    "mobiedoor_sell_test",
+    "mobedoor_test",
+    "other_database",
+  ])("rejects database name %s", database => {
     expect(() => validateTestDatabaseUrl(`mysql://localhost/${database}`))
-      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test.");
+      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test or mobedoor_feature_test.");
   });
 
   it("rejects malformed URLs", () => {
     expect(() => validateTestDatabaseUrl("not-a-database-url"))
-      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test.");
+      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test or mobedoor_feature_test.");
   });
 
   it("rejects unsupported protocols", () => {
-    expect(() => validateTestDatabaseUrl("postgresql://localhost/mobiedoor_test"))
-      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test.");
+    expect(() => validateTestDatabaseUrl("postgresql://localhost/mobedoor_feature_test"))
+      .toThrow("TEST_DATABASE_URL must target local MySQL database mobiedoor_test or mobedoor_feature_test.");
   });
 });
 

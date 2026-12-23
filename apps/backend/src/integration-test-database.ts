@@ -11,8 +11,13 @@ function getRawHostname(authority: string) {
   return (portSeparator === -1 ? hostAndPort : hostAndPort.slice(0, portSeparator)).toLowerCase();
 }
 
-function validateLocalTestDatabaseUrl(value: string | undefined, variableName: string, databaseName: string) {
-  const databasePath = `/${databaseName}`;
+function validateLocalTestDatabaseUrl(
+  value: string | undefined,
+  variableName: string,
+  databaseNames: readonly string[],
+) {
+  const expectedDatabases = databaseNames.join(" or ");
+  const errorMessage = `${variableName} must target local MySQL database ${expectedDatabases}.`;
   if (!value?.trim()) {
     throw new Error(`${variableName} is required for database integration tests.`);
   }
@@ -22,28 +27,31 @@ function validateLocalTestDatabaseUrl(value: string | undefined, variableName: s
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error(`${variableName} must target local MySQL database ${databaseName}.`);
+    throw new Error(errorMessage);
   }
 
   const urlParts = url.match(/^[a-z][a-z\d+.-]*:\/\/([^/?#]*)([^?#]*)/i);
-  if (!urlParts) throw new Error(`${variableName} must target local MySQL database ${databaseName}.`);
+  if (!urlParts) throw new Error(errorMessage);
 
+  const hasApprovedDatabasePath = databaseNames.some(databaseName => {
+    const databasePath = `/${databaseName}`;
+    return urlParts[2] === databasePath && parsed.pathname === databasePath;
+  });
   if (
     parsed.protocol !== "mysql:" ||
     !allowedHosts.has(getRawHostname(urlParts[1])) ||
-    urlParts[2] !== databasePath ||
-    parsed.pathname !== databasePath
+    !hasApprovedDatabasePath
   ) {
-    throw new Error(`${variableName} must target local MySQL database ${databaseName}.`);
+    throw new Error(errorMessage);
   }
 
   return url;
 }
 
 export function validateTestDatabaseUrl(value: string | undefined) {
-  return validateLocalTestDatabaseUrl(value, "TEST_DATABASE_URL", "mobiedoor_test");
+  return validateLocalTestDatabaseUrl(value, "TEST_DATABASE_URL", ["mobiedoor_test", "mobedoor_feature_test"]);
 }
 
 export function validateSellMobileTestDatabaseUrl(value: string | undefined) {
-  return validateLocalTestDatabaseUrl(value, "SELL_MOBILE_TEST_DATABASE_URL", "mobiedoor_sell_test");
+  return validateLocalTestDatabaseUrl(value, "SELL_MOBILE_TEST_DATABASE_URL", ["mobiedoor_sell_test"]);
 }

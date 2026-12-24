@@ -1275,14 +1275,14 @@ describe("Founder role, enquiry export, and account deactivation", () => {
     const founderSession = authenticatedSession(founderToken, founder);
     const adminSession = authenticatedSession(adminToken, admin);
     const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(founderSession as never);
-    const createUser = vi.spyOn(prisma.user, "create").mockResolvedValue({
-      id: "created-founder",
-      name: "New Founder",
-      email: "new-founder@example.test",
-      role: "FOUNDER",
+    const createUser = vi.fn().mockImplementation(({ data }: { data: { name: string; email: string; role: string } }) => Promise.resolve({
+      id: `created-${data.email}`,
+      name: data.name,
+      email: data.email,
+      role: data.role,
       isActive: true,
       createdAt: new Date(),
-    } as never);
+    }));
     const listUsers = vi.spyOn(prisma.user, "findMany").mockResolvedValue([{
       id: "created-founder",
       name: "New Founder",
@@ -1292,6 +1292,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       createdAt: new Date(),
     }] as never);
     const activity = vi.spyOn(prisma.activityLog, "create").mockResolvedValue({} as never);
+    const transactionActivity = vi.fn().mockResolvedValue({});
     const updateUser = vi.fn().mockResolvedValue({
       id: "promoted-staff",
       name: "Promoted Staff",
@@ -1302,10 +1303,12 @@ describe("Founder role, enquiry export, and account deactivation", () => {
     });
     const transactionClient = {
       user: {
+        create: createUser,
         findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
         update: updateUser,
       },
       session: { deleteMany: vi.fn() },
+      activityLog: { create: transactionActivity },
     } as unknown as Prisma.TransactionClient;
     const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
 
@@ -1316,6 +1319,36 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(created.status).toBe(201);
       expect(created.body.data.role).toBe("FOUNDER");
       expect(createUser).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ role: "FOUNDER" }) }));
+
+      const createdAdmin = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${founderToken}`)
+        .send({ name: "New Admin", email: " NEW-ADMIN@EXAMPLE.TEST ", password: "founder-password-2026!", role: "ADMIN" });
+      expect(createdAdmin.status).toBe(201);
+      expect(createdAdmin.body.data.role).toBe("ADMIN");
+      expect(createUser).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ role: "ADMIN", email: "new-admin@example.test" }),
+      }));
+
+      const createdStaff = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${founderToken}`)
+        .send({ name: "New Staff", email: "new-staff@example.test", password: "founder-password-2026!", role: "STAFF" });
+      expect(createdStaff.status).toBe(201);
+      expect(createdStaff.body.data.role).toBe("STAFF");
+
+      authLookup.mockResolvedValueOnce(adminSession as never);
+      const adminCreatedStaff = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${adminToken}`)
+        .send({ name: "Admin Created Staff", email: "admin-created-staff@example.test", password: "founder-password-2026!", role: "STAFF" });
+      expect(adminCreatedStaff.status).toBe(201);
+      expect(adminCreatedStaff.body.data.role).toBe("STAFF");
+
+      authLookup.mockResolvedValueOnce(adminSession as never);
+      const adminDenied = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${adminToken}`)
+        .send({ name: "Unauthorized Admin", email: "unauthorized-admin@example.test", password: "founder-password-2026!", role: "ADMIN" });
+      expect(adminDenied.status).toBe(403);
+      expect(adminDenied.body.error.code).toBe("ADMIN_ROLE_ASSIGNMENT_FORBIDDEN");
+      const createCallsBeforeFounderDenial = createUser.mock.calls.length;
 
       const promoted = await request(app).patch("/admin/staff/promoted-staff")
         .set("Cookie", `mobiedoor_session=${founderToken}`)
@@ -1330,7 +1363,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         .send({ name: "Unauthorized Founder", email: "unauthorized-founder@example.test", password: "founder-password-2026!", role: "FOUNDER" });
       expect(denied.status).toBe(403);
       expect(denied.body.error.code).toBe("FOUNDER_ROLE_FORBIDDEN");
-      expect(createUser).toHaveBeenCalledOnce();
+      expect(createUser).toHaveBeenCalledTimes(createCallsBeforeFounderDenial);
 
       const staffToken = "staff-role-test-token";
       authLookup.mockResolvedValueOnce(authenticatedSession(staffToken, {
@@ -1343,7 +1376,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         .set("Cookie", `mobiedoor_session=${staffToken}`)
         .send({ name: "Unauthorized Founder", email: "unauthorized-founder@example.test", password: "founder-password-2026!", role: "FOUNDER" });
       expect(staffDenied.status).toBe(403);
-      expect(createUser).toHaveBeenCalledOnce();
+      expect(createUser).toHaveBeenCalledTimes(createCallsBeforeFounderDenial);
 
       const customerToken = "customer-role-test-token";
       authLookup.mockResolvedValueOnce(authenticatedSession(customerToken, {
@@ -1356,16 +1389,43 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         .set("Cookie", `mobiedoor_session=${customerToken}`)
         .send({ name: "Unauthorized Founder", email: "unauthorized-founder@example.test", password: "founder-password-2026!", role: "FOUNDER" });
       expect(customerDenied.status).toBe(403);
-      expect(createUser).toHaveBeenCalledOnce();
+      expect(createUser).toHaveBeenCalledTimes(createCallsBeforeFounderDenial);
 
       const listed = await request(app).get("/admin/staff").set("Cookie", `mobiedoor_session=${founderToken}`);
       expect(listed.status).toBe(200);
       expect(listed.body.data[0].role).toBe("FOUNDER");
       expect(listUsers).toHaveBeenCalledWith(expect.objectContaining({ where: { role: { in: ["FOUNDER", "ADMIN", "STAFF"] } } }));
-      expect(activity).toHaveBeenCalledTimes(2);
+      const customerSearch = await request(app).get("/admin/staff?role=CUSTOMER&search=sample").set("Cookie", `mobiedoor_session=${founderToken}`);
+      expect(customerSearch.status).toBe(200);
+      expect(listUsers).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ role: "CUSTOMER", isActive: true }),
+        take: 50,
+      }));
+      const missingCustomerSearch = await request(app).get("/admin/staff?role=CUSTOMER").set("Cookie", `mobiedoor_session=${founderToken}`);
+      expect(missingCustomerSearch.status).toBe(400);
+
+      const duplicateError = new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+        code: "P2002",
+        clientVersion: "6.19.3",
+      });
+      transaction.mockImplementationOnce(async () => { throw duplicateError; });
+      const duplicate = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${founderToken}`)
+        .send({ name: "Duplicate Email", email: "existing@example.test", password: "founder-password-2026!", role: "STAFF" });
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.body.error.code).toBe("EMAIL_ALREADY_REGISTERED");
+      expect(duplicate.body.error.message).toBe("An account with that email already exists.");
+      expect(JSON.stringify(duplicate.body)).not.toContain("Unique constraint");
+
+      const invalid = await request(app).post("/admin/staff")
+        .set("Cookie", `mobiedoor_session=${founderToken}`)
+        .send({ name: "X", email: "invalid", password: "short", role: "STAFF" });
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+      expect(activity).toHaveBeenCalledTimes(1);
+      expect(transactionActivity).toHaveBeenCalledTimes(4);
     } finally {
       authLookup.mockRestore();
-      createUser.mockRestore();
       listUsers.mockRestore();
       activity.mockRestore();
       transaction.mockRestore();
@@ -1422,6 +1482,22 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(lastAdminDelete.status).toBe(409);
       expect(lastAdminDelete.body.error.code).toBe("LAST_ACTIVE_ADMIN");
       expect(queryActivePrivilegedUsers).toHaveBeenCalledTimes(2);
+      expect(updateUser).not.toHaveBeenCalled();
+
+      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      const selfDemotion = await request(app).patch(`/admin/staff/${session.userId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ role: "STAFF" });
+      expect(selfDemotion.status).toBe(403);
+      expect(selfDemotion.body.error.code).toBe("SELF_ROLE_CHANGE_FORBIDDEN");
+
+      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      queryActivePrivilegedUsers.mockResolvedValueOnce([{ id: "active-admin-a" }, { id: "active-admin-b" }]);
+      const selfDeactivation = await request(app).patch(`/admin/staff/${session.userId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ isActive: false });
+      expect(selfDeactivation.status).toBe(403);
+      expect(selfDeactivation.body.error.code).toBe("SELF_DEACTIVATION_FORBIDDEN");
       expect(updateUser).not.toHaveBeenCalled();
       expect(deleteUser).not.toHaveBeenCalled();
     } finally {

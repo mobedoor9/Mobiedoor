@@ -27,6 +27,12 @@ import { apiRequest, describeApiError, getApiRequestUrl, type ApiEnvelope } from
 import { AdminEnquiryDetails, type AdminEnquiry } from "./admin-enquiry";
 import { accountNavigationLabel, CUSTOMER_ACCOUNT_WELCOME } from "./account-display";
 import {
+  customerPromotionRoles,
+  staffAccountActions,
+  staffCreationRoles,
+  type StaffManagementRole,
+} from "./staff-management";
+import {
   AUTH_USER_QUERY_KEY,
   authenticationErrorMessage,
   clearAuthenticatedQueryCache,
@@ -1188,7 +1194,8 @@ function DeleteNotice({ notice }: { notice: DeleteNoticeState | null }) {
   </p>;
 }
 
-function AdminOperations({ canManage, currentRole }: { canManage: boolean; currentRole: "FOUNDER" | "ADMIN" | "STAFF" | "CUSTOMER" }) {
+function AdminOperations({ canManage, currentRole }: { canManage: boolean; currentRole: StaffManagementRole }) {
+  const currentUserId = useAuthUserQuery().data?.id ?? "";
   const queryClient = useQueryClient();
   const [tab, setTab] = useState("enquiries");
   const [status, setStatus] = useState("ALL");
@@ -1210,7 +1217,7 @@ function AdminOperations({ canManage, currentRole }: { canManage: boolean; curre
   const adjust = useMutation({ mutationFn: ({ id, quantity, reason }: { id: string; quantity: number; reason: string }) => apiRequest<Product>(`/admin/products/${id}/inventory`, { method: "POST", body: JSON.stringify({ quantity, reason }) }), onSuccess: () => inventory.refetch() });
   const history = useQuery<Array<{ id: string; quantity: number; reason: string; createdAt: string; product: { name: string; sku?: string | null }; user: { name: string; role: string } }>>({ queryKey: ["inventory-history"], queryFn: () => apiRequest<Array<{ id: string; quantity: number; reason: string; createdAt: string; product: { name: string; sku?: string | null }; user: { name: string; role: string } }>>("/admin/inventory/history").then(result => result.data), enabled: tab === "history" });
   const activity = useQuery<Array<{ id: string; action: string; entity: string; createdAt: string; user: { name: string; role: string } }>>({ queryKey: ["admin-activity", activityAction, activityUser, activityFrom, activityTo], queryFn: () => apiRequest<Array<{ id: string; action: string; entity: string; createdAt: string; user: { name: string; role: string } }>>(`/admin/activity?${new URLSearchParams({ ...(activityAction ? { action: activityAction } : {}), ...(activityUser ? { userId: activityUser } : {}), ...(activityFrom ? { from: activityFrom } : {}), ...(activityTo ? { to: `${activityTo}T23:59:59` } : {}) })}`).then(result => result.data), enabled: tab === "activity" });
-  const staff = useQuery<Array<{ id: string; name: string; email: string; role: string; isActive: boolean }>>({ queryKey: ["admin-staff"], queryFn: () => apiRequest<Array<{ id: string; name: string; email: string; role: string; isActive: boolean }>>("/admin/staff").then(result => result.data), enabled: tab === "staff" && canManage });
+  const staff = useQuery<Array<{ id: string; name: string; email: string; role: StaffManagementRole; isActive: boolean }>>({ queryKey: ["admin-staff"], queryFn: () => apiRequest<Array<{ id: string; name: string; email: string; role: StaffManagementRole; isActive: boolean }>>("/admin/staff").then(result => result.data), enabled: tab === "staff" && canManage });
   const categories = useQuery<Array<{ id: string; name: string; isActive: boolean }>>({ queryKey: ["admin-categories"], queryFn: () => apiRequest<Array<{ id: string; name: string; isActive: boolean }>>("/admin/categories").then(result => result.data), enabled: tab === "categories" });
   const settings = useQuery<Array<{ key: string; value: string }>>({ queryKey: ["admin-settings"], queryFn: () => apiRequest<Array<{ key: string; value: string }>>("/admin/settings").then(result => result.data), enabled: tab === "settings" && canManage });
   const remove = useMutation({
@@ -1296,7 +1303,7 @@ function AdminOperations({ canManage, currentRole }: { canManage: boolean; curre
     {tab === "inventory" && <InventoryPanel products={inventory.data ?? []} adjust={adjust.mutate} canManage={canManage} onDelete={product => requestDelete(`/admin/products/${product.id}`, product.name)} />}
     {tab === "history" && <InventoryHistoryPanel history={history.data ?? []} canManage={canManage} onDelete={item => requestDelete(`/admin/inventory/history/${item.id}`, `inventory adjustment for ${item.product.name}`)} />}
     {tab === "activity" && <><div className="operations-toolbar"><input value={activityAction} onChange={event => setActivityAction(event.target.value)} placeholder="Action" /><input value={activityUser} onChange={event => setActivityUser(event.target.value)} placeholder="User ID" /><label>From <input type="date" value={activityFrom} onChange={event => setActivityFrom(event.target.value)} /></label><label>To <input type="date" value={activityTo} onChange={event => setActivityTo(event.target.value)} /></label></div><div className="admin-table">{(activity.data ?? []).map(item => <div className="admin-table-row activity-row" key={item.id}><span><strong>{item.action}</strong><small>{item.entity}</small></span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${item.action} activity record`} title="Delete activity record" onClick={() => requestDelete(`/admin/activity/${item.id}`, `${item.action} activity record`)}><Trash2 size={16} /></button>}</div>)}</div></>}
-    {tab === "staff" && canManage && <StaffPanel staff={staff.data ?? []} founderEnabled={currentRole === "FOUNDER"} onDelete={user => requestDelete(`/admin/staff/${user.id}`, `staff account for ${user.name}`)} />}
+    {tab === "staff" && canManage && <StaffPanel staff={staff.data ?? []} currentRole={currentRole} currentUserId={currentUserId} onDelete={user => requestDelete(`/admin/staff/${user.id}`, `${user.role.toLowerCase()} account for ${user.name}`)} />}
     {tab === "categories" && <CategoryPanel categories={categories.data ?? []} canManage={canManage} onDelete={category => requestDelete(`/admin/categories/${category.id}`, `category ${category.name}`)} />}
     {tab === "settings" && canManage && <SettingsPanel settings={settings.data ?? []} onDelete={setting => requestDelete(`/admin/settings/${encodeURIComponent(setting.key)}`, `content setting ${setting.key}`)} />}
     <DeleteConfirmation target={deleteTarget} pending={remove.isPending} onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget) remove.mutate(deleteTarget); }} />
@@ -1311,13 +1318,97 @@ function InventoryHistoryPanel({ history, canManage, onDelete }: { history: Arra
   return <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Product</span><span>Adjustment</span><span>User</span><span>Timestamp</span><span>Reason</span></div>{history.length ? history.map(item => <div className="admin-table-row" key={item.id}><span>{item.product.name}<small>{item.product.sku ?? "No SKU"}</small></span><span className={item.quantity < 0 ? "low-stock" : "status-live"}>{item.quantity > 0 ? `+${item.quantity}` : item.quantity}</span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span><span className="history-reason-action"><span>{item.reason}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete inventory adjustment for ${item.product.name}`} title="Delete latest adjustment" onClick={() => onDelete(item)}><Trash2 size={16} /></button>}</span></div>) : <div className="admin-empty">No inventory adjustments recorded yet.</div>}</div>;
 }
 
-function StaffPanel({ staff, founderEnabled, onDelete }: { staff: Array<{ id: string; name: string; email: string; role: string; isActive: boolean }>; founderEnabled: boolean; onDelete: (user: { id: string; name: string }) => void }) {
+function StaffPanel({ staff, currentRole, currentUserId, onDelete }: { staff: Array<{ id: string; name: string; email: string; role: StaffManagementRole; isActive: boolean }>; currentRole: StaffManagementRole; currentUserId: string; onDelete: (user: { id: string; name: string; role: StaffManagementRole }) => void }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "STAFF" });
-  const save = useMutation({ mutationFn: () => apiRequest(`/admin/staff${editing ? `/${editing}` : ""}`, { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...form, ...(editing && !form.password ? { password: undefined } : {}) }) }), onSuccess: () => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); void queryClient.invalidateQueries({ queryKey: ["admin-staff"] }); } });
-  const update = useMutation({ mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) => apiRequest(`/admin/staff/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) }), onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["admin-staff"] }) });
-  return <><form className="operations-toolbar" onSubmit={event => { event.preventDefault(); save.mutate(); }}><input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Full name" required minLength={2} /><input value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} placeholder="Email" type="email" required /><input value={form.password} onChange={event => setForm({ ...form, password: event.target.value })} placeholder={editing ? "New password (optional)" : "Password (10+ characters)"} type="password" minLength={editing ? 0 : 10} required={!editing} autoComplete="new-password" /><select value={form.role} onChange={event => setForm({ ...form, role: event.target.value })}><option>STAFF</option><option>ADMIN</option>{founderEnabled && <option>FOUNDER</option>}</select><button className="small-action" disabled={save.isPending}>{editing ? "Save changes" : "Create account"}</button>{editing && <button type="button" className="small-action" onClick={() => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); }}>Cancel</button>}</form>{save.isError && <p className="form-status form-error">{(save.error as Error).message}</p>}<div className="admin-table"><div className="admin-table-row admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Status</span><span>Action</span></div>{staff.map(user => <div className="admin-table-row" key={user.id}><span>{user.name}</span><span>{user.email}</span><span>{user.role}</span><span>{user.isActive ? "Active" : "Inactive"}</span><span className="staff-actions">{user.role === "FOUNDER" ? <span>Protected</span> : <><button className="small-action" onClick={() => { setEditing(user.id); setForm({ name: user.name, email: user.email, password: "", role: user.role }); }}>Edit</button><button className="small-action" onClick={() => update.mutate({ id: user.id, isActive: !user.isActive })}>{user.isActive ? "Deactivate" : "Activate"}</button><button type="button" className="icon-button delete-action" aria-label={`Delete staff account for ${user.name}`} title="Delete staff account" onClick={() => onDelete(user)}><Trash2 size={16} /></button></>}</span></div>)}</div></>;
+  const [customerSearchInput, setCustomerSearchInput] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
+  const customerRoles = customerPromotionRoles(currentRole);
+  const customerAccounts = useQuery<Array<{ id: string; name: string; email: string; role: StaffManagementRole; isActive: boolean }>>({
+    queryKey: ["admin-staff-customers", customerSearch],
+    queryFn: () => apiRequest<Array<{ id: string; name: string; email: string; role: StaffManagementRole; isActive: boolean }>>(`/admin/staff?${new URLSearchParams({ role: "CUSTOMER", search: customerSearch })}`).then(result => result.data),
+    enabled: customerSearch.length >= 2,
+  });
+  const save = useMutation({
+    mutationFn: () => apiRequest(`/admin/staff${editing ? `/${editing}` : ""}`, {
+      method: editing ? "PATCH" : "POST",
+      body: JSON.stringify({ ...form, ...(editing && !form.password ? { password: undefined } : {}) }),
+    }),
+    onSuccess: async () => {
+      setEditing(null);
+      setForm({ name: "", email: "", password: "", role: "STAFF" });
+      setFeedback({ message: editing ? "Account updated successfully." : "Account created successfully.", error: false });
+      await queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+    },
+    onError: (error: Error) => setFeedback({ message: error.message || "The account could not be saved.", error: true }),
+  });
+  const update = useMutation({
+    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) => apiRequest(`/admin/staff/${id}`, { method: "PATCH", body: JSON.stringify({ isActive }) }),
+    onSuccess: async (_result, variables) => {
+      setFeedback({ message: `Account ${variables.isActive ? "activated" : "deactivated"} successfully.`, error: false });
+      await queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
+    },
+    onError: (error: Error) => setFeedback({ message: error.message || "The account status could not be updated.", error: true }),
+  });
+  const promote = useMutation({
+    mutationFn: ({ id, role }: { id: string; role: "ADMIN" | "STAFF" }) => apiRequest(`/admin/staff/${id}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+    onSuccess: async (_result, variables) => {
+      setFeedback({ message: `Customer promoted to ${variables.role} successfully.`, error: false });
+      setCustomerSearch("");
+      setCustomerSearchInput("");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-staff"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-staff-customers"] }),
+      ]);
+    },
+    onError: (error: Error) => setFeedback({ message: error.message || "The customer role could not be updated.", error: true }),
+  });
+  const roleOptions = new Set<string>(staffCreationRoles(currentRole));
+  if (editing && currentRole === "ADMIN" && form.role === "ADMIN") roleOptions.add("ADMIN");
+  const editingOwnAccount = editing === currentUserId;
+  if (editingOwnAccount) {
+    roleOptions.clear();
+    roleOptions.add(currentRole);
+  }
+  return <>
+    <form className="operations-toolbar" onSubmit={event => { event.preventDefault(); setFeedback(null); save.mutate(); }}>
+      <input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Full name" required minLength={2} />
+      <input value={form.email} onChange={event => setForm({ ...form, email: event.target.value })} placeholder="Email" type="email" required />
+      <input value={form.password} onChange={event => setForm({ ...form, password: event.target.value })} placeholder={editing ? "New password (optional)" : "Password (10+ characters)"} type="password" minLength={editing ? 0 : 10} required={!editing} autoComplete="new-password" />
+      <select value={form.role} disabled={editingOwnAccount} onChange={event => setForm({ ...form, role: event.target.value })}>{[...roleOptions].map(role => <option key={role}>{role}</option>)}</select>
+      <button className="small-action" disabled={save.isPending}>{editing ? "Save changes" : "Create account"}</button>
+      {editing && <button type="button" className="small-action" onClick={() => { setEditing(null); setForm({ name: "", email: "", password: "", role: "STAFF" }); }}>Cancel</button>}
+    </form>
+    {feedback && <p className={`form-status${feedback.error ? " form-error" : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
+    <section className="admin-panel">
+      <div className="admin-panel-heading"><div><p className="eyebrow">Customer role management</p><h3>Promote an existing customer</h3></div></div>
+      <form className="operations-toolbar" onSubmit={event => { event.preventDefault(); setCustomerSearch(customerSearchInput.trim()); }}>
+        <input value={customerSearchInput} onChange={event => setCustomerSearchInput(event.target.value)} placeholder="Search customer name or email" minLength={2} required />
+        <button className="small-action">Search</button>
+      </form>
+      {customerSearch.length < 2 && <p className="admin-muted">Search by at least two characters to find an active customer account.</p>}
+      {customerSearch.length >= 2 && customerAccounts.isLoading && <p className="admin-muted">Searching customer accounts...</p>}
+      {customerAccounts.isError && <p className="form-status form-error" role="alert">{customerAccounts.error instanceof Error ? customerAccounts.error.message : "Customer accounts could not be loaded."}</p>}
+      {customerSearch.length >= 2 && !customerAccounts.isLoading && !customerAccounts.isError && <div className="admin-table">
+        {customerAccounts.data?.length ? customerAccounts.data.map(customer => <div className="admin-table-row" key={customer.id}>
+          <span><strong>{customer.name}</strong><small>{customer.email}</small></span><span>Customer</span>
+          <span className="staff-actions">{customerRoles.map(role => <button key={role} type="button" className="small-action" disabled={promote.isPending} onClick={() => { setFeedback(null); promote.mutate({ id: customer.id, role }); }}>Promote to {role}</button>)}</span>
+        </div>) : <div className="admin-empty">No active customer accounts matched this search.</div>}
+      </div>}
+    </section>
+    <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Name</span><span>Email</span><span>Role</span><span>Status</span><span>Action</span></div>{staff.map(user => {
+      const actions = staffAccountActions(currentRole, user.role, user.isActive, user.id === currentUserId);
+      return <div className="admin-table-row" key={user.id}><span>{user.name}</span><span>{user.email}</span><span>{user.role}</span><span>{user.isActive ? "Active" : "Inactive"}</span><span className="staff-actions">
+        {actions.isProtected ? <span>Protected</span> : <>
+          {actions.canEdit && <button type="button" className="small-action" onClick={() => { setFeedback(null); setEditing(user.id); setForm({ name: user.name, email: user.email, password: "", role: user.role }); }}>Edit</button>}
+          {actions.canToggleActive && <button type="button" className="small-action" onClick={() => { setFeedback(null); update.mutate({ id: user.id, isActive: !user.isActive }); }}>{user.isActive ? "Deactivate" : "Activate"}</button>}
+          {actions.canDelete && <button type="button" className="icon-button delete-action" aria-label={`Delete ${user.role.toLowerCase()} account for ${user.name}`} title="Delete inactive account" onClick={() => onDelete(user)}><Trash2 size={16} /></button>}
+        </>}
+      </span></div>;
+    })}</div>
+  </>;
 }
 function CategoryPanel({ categories, canManage, onDelete }: { categories: Array<{ id: string; name: string; isActive: boolean }>; canManage: boolean; onDelete: (category: { id: string; name: string }) => void }) {
   const queryClient = useQueryClient();

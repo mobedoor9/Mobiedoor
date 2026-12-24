@@ -971,7 +971,37 @@ async function deleteEnquiry(request: express.Request, response: express.Respons
 
 const staffSelect = { id: true, name: true, email: true, role: true, isActive: true, createdAt: true } as const;
 const operationalStaffRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN, UserRole.STAFF];
-app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (_request, response, next) => { try { response.json({ data: await prisma.user.findMany({ where: { role: { in: operationalStaffRoles } }, orderBy: { createdAt: "desc" }, select: staffSelect }) }); } catch (error) { next(error); } });
+const managedAccountRoles: UserRole[] = [...operationalStaffRoles, UserRole.CUSTOMER];
+const privilegedRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN];
+app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = z.object({
+      role: z.enum(["CUSTOMER"]).optional(),
+      search: z.string().trim().max(100).optional(),
+    }).parse(request.query);
+    if (query.role === "CUSTOMER" && (!query.search || query.search.length < 2)) {
+      response.status(400).json({ error: { code: "CUSTOMER_SEARCH_REQUIRED", message: "Enter at least two characters to search customer accounts." } });
+      return;
+    }
+    const customerSearch = query.role === "CUSTOMER";
+    const data = await prisma.user.findMany({
+      where: customerSearch
+        ? {
+          role: UserRole.CUSTOMER,
+          isActive: true,
+          OR: [
+            { name: { contains: query.search } },
+            { email: { contains: query.search } },
+          ],
+        }
+        : { role: { in: operationalStaffRoles } },
+      orderBy: { createdAt: "desc" },
+      ...(customerSearch ? { take: 50 } : {}),
+      select: staffSelect,
+    });
+    response.json({ data });
+  } catch (error) { next(error); }
+});
 app.post("/admin/staff", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
   try {
     const input = staffSchema.parse(request.body);
@@ -979,10 +1009,28 @@ app.post("/admin/staff", requireAuth, requireRoles(...adminRoles), adminMutation
       response.status(403).json({ error: { code: "FOUNDER_ROLE_FORBIDDEN", message: "Only a Founder may create a Founder account." } });
       return;
     }
-    const user = await prisma.user.create({ data: { name: input.name, email: input.email, role: input.role, passwordHash: await hashPassword(input.password) }, select: staffSelect });
-    await recordActivity(request.user!.id, "CREATE", "STAFF", user.id);
+    if (request.user!.role === UserRole.ADMIN && input.role !== UserRole.STAFF) {
+      response.status(403).json({ error: { code: "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", message: "Admins may create Staff accounts only." } });
+      return;
+    }
+    const user = await prisma.$transaction(async transaction => {
+      const created = await transaction.user.create({
+        data: { name: input.name, email: normalizeEmail(input.email), role: input.role, passwordHash: await hashPassword(input.password) },
+        select: staffSelect,
+      });
+      await transaction.activityLog.create({
+        data: { userId: request.user!.id, action: "CREATE", entity: "STAFF", entityId: created.id },
+      });
+      return created;
+    });
     response.status(201).json({ data: user });
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      response.status(409).json({ error: { code: "EMAIL_ALREADY_REGISTERED", message: "An account with that email already exists." } });
+      return;
+    }
+    next(error);
+  }
 });
 app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
   try {
@@ -999,14 +1047,30 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
         where: { id: userId },
         select: { role: true, isActive: true },
       });
-      if (current?.role === UserRole.FOUNDER) {
+      if (current?.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
         throw new StaffManagementError(403, "FOUNDER_PROTECTED", "Founder accounts cannot be changed through staff management.");
       }
-      if (!current || !operationalStaffRoles.includes(current.role)) {
-        throw new StaffManagementError(404, "STAFF_ACCOUNT_NOT_FOUND", "The operational staff account was not found.");
+      if (!current || !managedAccountRoles.includes(current.role)) {
+        throw new StaffManagementError(404, "STAFF_ACCOUNT_NOT_FOUND", "The account was not found.");
       }
-      const removesLastPrivilegedAccount = current.role === UserRole.ADMIN && current.isActive &&
-        (input.isActive === false || input.role === UserRole.STAFF);
+      if (userId === request.user!.id && input.role !== undefined && input.role !== current.role) {
+        throw new StaffManagementError(403, "SELF_ROLE_CHANGE_FORBIDDEN", "You cannot change your own role.");
+      }
+      if (current.role === UserRole.CUSTOMER) {
+        if (!input.role || Object.keys(input).some(field => field !== "role")) {
+          throw new StaffManagementError(400, "CUSTOMER_ROLE_CHANGE_REQUIRED", "Customer accounts may only be promoted by changing their role.");
+        }
+        if (!current.isActive) {
+          throw new StaffManagementError(409, "INACTIVE_CUSTOMER_CANNOT_BE_PROMOTED", "Inactive customer accounts cannot be promoted.");
+        }
+        if (request.user!.role === UserRole.ADMIN && input.role !== UserRole.STAFF) {
+          throw new StaffManagementError(403, "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", "Admins may promote customers to Staff only.");
+        }
+      } else if (request.user!.role === UserRole.ADMIN && input.role && input.role !== UserRole.STAFF && input.role !== current.role) {
+        throw new StaffManagementError(403, "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", "Admins may assign Staff roles only.");
+      }
+      const removesLastPrivilegedAccount = privilegedRoles.includes(current.role) && current.isActive &&
+        (input.isActive === false || (input.role !== undefined && !privilegedRoles.includes(input.role)));
       if (removesLastPrivilegedAccount) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
@@ -1017,17 +1081,20 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
           throw new StaffManagementError(409, "LAST_ACTIVE_ADMIN", "At least one active Founder or Admin account must remain.");
         }
       }
+      if (userId === request.user!.id && input.isActive === false) {
+        throw new StaffManagementError(403, "SELF_DEACTIVATION_FORBIDDEN", "You cannot deactivate your own account.");
+      }
       const updatedUser = await transaction.user.update({
         where: { id: userId },
-        data: { ...rest, ...(passwordHash ? { passwordHash } : {}) },
+        data: { ...rest, ...(rest.email ? { email: normalizeEmail(rest.email) } : {}), ...(passwordHash ? { passwordHash } : {}) },
         select: staffSelect,
       });
-      if (passwordHash) {
+      if (passwordHash || input.isActive === false) {
         await transaction.session.deleteMany({ where: { userId } });
       }
       return updatedUser;
     });
-    await recordActivity(request.user!.id, "UPDATE", "STAFF", user.id, { fields: Object.keys(input).filter(field => field !== "password") });
+    await recordActivity(request.user!.id, "UPDATE", user.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF", user.id, { fields: Object.keys(input).filter(field => field !== "password") });
     response.json({ data: user });
   } catch (error) {
     if (error instanceof StaffManagementError) {
@@ -1042,9 +1109,11 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
     const userId = getParam(request, "id");
     const outcome = await prisma.$transaction(async transaction => {
       const user = await transaction.user.findUnique({ where: { id: userId }, select: { role: true, isActive: true } });
-      if (user?.role === UserRole.FOUNDER) return { error: { status: 403, code: "FOUNDER_PROTECTED", message: "Founder accounts cannot be deleted through staff management." } };
-      if (!user || !operationalStaffRoles.includes(user.role)) return { error: { status: 404, code: "STAFF_ACCOUNT_NOT_FOUND", message: "The operational staff account was not found." } };
-      if (user.role === UserRole.ADMIN && user.isActive) {
+      if (!user || !managedAccountRoles.includes(user.role)) return { error: { status: 404, code: "STAFF_ACCOUNT_NOT_FOUND", message: "The account was not found." } };
+      if (user.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+        return { error: { status: 403, code: "FOUNDER_PROTECTED", message: "Only a Founder may delete a Founder account." } };
+      }
+      if (user.isActive && privilegedRoles.includes(user.role)) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
           WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
@@ -1052,17 +1121,20 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
         `;
         if (activePrivilegedUsers.length <= 1) return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };
       }
+      if (user.isActive) {
+        return { error: { status: 409, code: "ACTIVE_ACCOUNT_DELETE_FORBIDDEN", message: "Active accounts cannot be deleted. Deactivate the account first." } };
+      }
       const [activityCount, adjustmentCount] = await Promise.all([
         transaction.activityLog.count({ where: { userId } }),
         transaction.inventoryAdjustment.count({ where: { userId } }),
       ]);
       if (activityCount > 0 || adjustmentCount > 0) {
-        return { error: { status: 409, code: "STAFF_HAS_HISTORY", message: "This account has activity or inventory history and cannot be deleted. Deactivate it to preserve historical records." } };
+        return { error: { status: 409, code: "ACCOUNT_HAS_HISTORY", message: "This account has activity or inventory history and cannot be deleted." } };
       }
       await transaction.session.deleteMany({ where: { userId } });
       await transaction.user.delete({ where: { id: userId } });
       await transaction.activityLog.create({
-        data: { userId: request.user!.id, action: "DELETE", entity: "STAFF", entityId: userId },
+        data: { userId: request.user!.id, action: "DELETE", entity: user.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF", entityId: userId },
       });
       return { error: null };
     });
@@ -1071,7 +1143,13 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
       return;
     }
     response.status(204).send();
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+      response.status(409).json({ error: { code: "ACCOUNT_HAS_REFERENCED_DATA", message: "This account has related records and cannot be deleted. Deactivate it to preserve its history." } });
+      return;
+    }
+    next(error);
+  }
 });
 app.get("/admin/activity", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), async (request, response, next) => {
   try {

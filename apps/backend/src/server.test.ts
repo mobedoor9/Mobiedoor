@@ -1014,12 +1014,14 @@ describe("public API security and contracts", () => {
       }
       return { count };
     });
+    const transactionActivity = vi.fn().mockResolvedValue({});
     const transactionClient = {
       user: {
         findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
         update: updateUser,
       },
       session: { deleteMany: revokeSessions },
+      activityLog: { create: transactionActivity },
     } as unknown as Prisma.TransactionClient;
     const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
     const activityLog = vi.spyOn(prisma.activityLog, "create").mockResolvedValue({} as never);
@@ -1036,6 +1038,10 @@ describe("public API security and contracts", () => {
       expect(JSON.stringify(response.body)).not.toContain("replacement-password-2026!");
       expect(updateUser).toHaveBeenCalledOnce();
       expect(revokeSessions).toHaveBeenCalledWith({ where: { userId: targetUserId } });
+      expect(transactionActivity).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ action: "UPDATE", entity: "STAFF", entityId: targetUserId }),
+      }));
+      expect(activityLog).not.toHaveBeenCalled();
       expect(transaction).toHaveBeenCalledOnce();
       expect((await request(app).get("/auth/me").set("Cookie", `mobiedoor_session=${targetToken}`)).status).toBe(401);
       expect((await request(app).get("/auth/me").set("Cookie", `mobiedoor_session=${administratorToken}`)).status).toBe(200);
@@ -1422,12 +1428,82 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         .send({ name: "X", email: "invalid", password: "short", role: "STAFF" });
       expect(invalid.status).toBe(400);
       expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
-      expect(activity).toHaveBeenCalledTimes(1);
-      expect(transactionActivity).toHaveBeenCalledTimes(4);
+      expect(activity).not.toHaveBeenCalled();
+      expect(transactionActivity).toHaveBeenCalledTimes(5);
     } finally {
       authLookup.mockRestore();
       listUsers.mockRestore();
       activity.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
+  it("rolls back an account update and session revocation when its audit write fails", async () => {
+    const token = "staff-audit-rollback-token";
+    const actor = { id: "staff-audit-admin", name: "Admin", email: "admin@example.test", role: "ADMIN" };
+    const session = authenticatedSession(token, actor);
+    const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(session as never);
+    const auditError = new Error("audit write failed");
+    const rootAudit = vi.spyOn(prisma.activityLog, "create").mockRejectedValue(auditError as never);
+    const persisted = { role: "STAFF", isActive: true, sessionCount: 2 };
+    let working = { ...persisted };
+    const transactionUpdate = vi.fn().mockImplementation(({ data }: { data: Partial<typeof persisted> }) => {
+      working = { ...working, ...data };
+      return Promise.resolve({
+        id: "staff-audit-target",
+        name: "Staff",
+        email: "staff@example.test",
+        role: working.role,
+        isActive: working.isActive,
+        createdAt: new Date(),
+      });
+    });
+    const transactionSessions = vi.fn().mockImplementation(() => {
+      working.sessionCount = 0;
+      return Promise.resolve({ count: 2 });
+    });
+    const transactionAudit = vi.fn().mockRejectedValue(auditError);
+    const transactionClient = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
+        update: transactionUpdate,
+      },
+      session: { deleteMany: transactionSessions },
+      activityLog: { create: transactionAudit },
+    } as unknown as Prisma.TransactionClient;
+    const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => {
+      working = { ...persisted };
+      try {
+        const result = await callback(transactionClient);
+        Object.assign(persisted, working);
+        return result;
+      } catch (error) {
+        working = { ...persisted };
+        throw error;
+      }
+    });
+
+    try {
+      const response = await request(app).patch("/admin/staff/staff-audit-target")
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ isActive: false });
+
+      expect(response.status).toBe(500);
+      expect(JSON.stringify(response.body)).not.toContain("audit write failed");
+      expect(transactionUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { isActive: false } }));
+      expect(transactionSessions).toHaveBeenCalledWith({ where: { userId: "staff-audit-target" } });
+      expect(transactionAudit).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          action: "UPDATE",
+          entity: "STAFF",
+          entityId: "staff-audit-target",
+        }),
+      }));
+      expect(rootAudit).not.toHaveBeenCalled();
+      expect(persisted).toEqual({ role: "STAFF", isActive: true, sessionCount: 2 });
+    } finally {
+      authLookup.mockRestore();
+      rootAudit.mockRestore();
       transaction.mockRestore();
     }
   });
@@ -1445,9 +1521,14 @@ describe("Founder role, enquiry export, and account deactivation", () => {
     const updateUser = vi.fn();
     const deleteUser = vi.fn();
     const queryActivePrivilegedUsers = vi.fn().mockResolvedValue([{ id: "last-admin" }]);
+    const queryLockedAccount = vi.fn();
+    const queryRaw = vi.fn((query: TemplateStringsArray) => {
+      if (query.join("").includes("SELECT role, is_active")) return queryLockedAccount();
+      return queryActivePrivilegedUsers();
+    });
     const transactionClient = {
       user: { findUnique: findUser, update: updateUser, delete: deleteUser },
-      $queryRaw: queryActivePrivilegedUsers,
+      $queryRaw: queryRaw,
       session: { deleteMany: vi.fn() },
       activityLog: { count: vi.fn(), create: vi.fn() },
       inventoryAdjustment: { count: vi.fn() },
@@ -1462,7 +1543,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(founderUpdate.status).toBe(403);
       expect(founderUpdate.body.error.code).toBe("FOUNDER_PROTECTED");
 
-      findUser.mockResolvedValueOnce({ role: "FOUNDER", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "FOUNDER", isActive: true }]);
       const founderDelete = await request(app).delete("/admin/staff/protected-founder")
         .set("Cookie", `mobiedoor_session=${token}`);
       expect(founderDelete.status).toBe(403);
@@ -1476,7 +1557,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(lastAdminUpdate.status).toBe(409);
       expect(lastAdminUpdate.body.error.code).toBe("LAST_ACTIVE_ADMIN");
 
-      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "ADMIN", isActive: true }]);
       const lastAdminDelete = await request(app).delete("/admin/staff/last-admin")
         .set("Cookie", `mobiedoor_session=${token}`);
       expect(lastAdminDelete.status).toBe(409);

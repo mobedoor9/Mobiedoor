@@ -1092,9 +1092,17 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
       if (passwordHash || input.isActive === false) {
         await transaction.session.deleteMany({ where: { userId } });
       }
+      await transaction.activityLog.create({
+        data: {
+          userId: request.user!.id,
+          action: "UPDATE",
+          entity: updatedUser.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF",
+          entityId: updatedUser.id,
+          metadata: { fields: Object.keys(input).filter(field => field !== "password") },
+        },
+      });
       return updatedUser;
     });
-    await recordActivity(request.user!.id, "UPDATE", user.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF", user.id, { fields: Object.keys(input).filter(field => field !== "password") });
     response.json({ data: user });
   } catch (error) {
     if (error instanceof StaffManagementError) {
@@ -1108,7 +1116,15 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
   try {
     const userId = getParam(request, "id");
     const outcome = await prisma.$transaction(async transaction => {
-      const user = await transaction.user.findUnique({ where: { id: userId }, select: { role: true, isActive: true } });
+      const [lockedUser] = await transaction.$queryRaw<Array<{ role: UserRole; isActive: boolean | number }>>`
+        SELECT role, is_active AS isActive
+        FROM users
+        WHERE id = ${userId}
+        FOR UPDATE
+      `;
+      const user = lockedUser
+        ? { role: lockedUser.role, isActive: Boolean(lockedUser.isActive) }
+        : null;
       if (!user || !managedAccountRoles.includes(user.role)) return { error: { status: 404, code: "STAFF_ACCOUNT_NOT_FOUND", message: "The account was not found." } };
       if (user.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
         return { error: { status: 403, code: "FOUNDER_PROTECTED", message: "Only a Founder may delete a Founder account." } };

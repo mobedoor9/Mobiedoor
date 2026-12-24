@@ -992,6 +992,53 @@ if (!testDatabaseUrl) {
       expect(await prisma.user.findUnique({ where: { id: unreferencedId } })).toBeNull();
     });
 
+    it("does not delete an account reactivated while deletion waits for its row lock", async () => {
+      const founder = await login(users.founder.email);
+      const created = await founder.post("/admin/staff").send({
+        name: `${fixturePrefix} concurrent-delete`,
+        email: `${fixturePrefix}-concurrent-delete@example.test`,
+        password,
+        role: "STAFF",
+      });
+      expect(created.status).toBe(201);
+      const userId = created.body.data.id as string;
+      fixtureIds.userIds.push(userId);
+      expect((await founder.patch(`/admin/staff/${userId}`).send({ isActive: false })).status).toBe(200);
+
+      let markRowLocked!: () => void;
+      const rowLocked = new Promise<void>(resolve => { markRowLocked = resolve; });
+      let releaseRowLock!: () => void;
+      const rowLockRelease = new Promise<void>(resolve => { releaseRowLock = resolve; });
+      const reactivation = prisma.$transaction(async transaction => {
+        await transaction.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+        markRowLocked();
+        await rowLockRelease;
+        await transaction.user.update({ where: { id: userId }, data: { isActive: true } });
+      });
+
+      await rowLocked;
+      let deletionFinished = false;
+      const deletion = founder.delete(`/admin/staff/${userId}`).then(response => {
+        deletionFinished = true;
+        return response;
+      });
+      try {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(deletionFinished).toBe(false);
+      } finally {
+        releaseRowLock();
+      }
+
+      await reactivation;
+      const response = await deletion;
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ACTIVE_ACCOUNT_DELETE_FORBIDDEN");
+      expect(await prisma.user.findUnique({
+        where: { id: userId },
+        select: { isActive: true },
+      })).toEqual({ isActive: true });
+    });
+
     it("prevents disabling the last active Founder or Admin", async () => {
       await prisma.user.updateMany({
         where: { id: { in: [users.founder.id, users.admin.id] } },

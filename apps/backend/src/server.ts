@@ -11,9 +11,18 @@ import { imageSize } from "image-size";
 import { z } from "zod";
 import { Prisma, ProductAvailability, UserRole } from "@prisma/client";
 import { prisma } from "./lib/prisma.js";
-import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
+import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, loadUser, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
+import {
+  sendOwnerRepairBookingNotification,
+  type OwnerRepairBookingNotification,
+} from "./inquiry-notifications.js";
+import {
+  createRepairCsv,
+  createRepairXlsx,
+  type RepairExportRow,
+} from "./repair-export.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
@@ -131,6 +140,109 @@ const tradeInSchema = z.object({
   deviceCondition: z.string().trim().min(2).max(80), purchaseYear: z.coerce.number().int().min(1980).max(new Date().getFullYear()).optional(),
   additionalDescription: z.string().trim().max(5000).optional(),
 });
+export function normalizeIndianMobile(value: string) {
+  const digits = value.trim().replace(/[\s-]/g, "").replace(/^\+/, "");
+  if (/^[6-9]\d{9}$/.test(digits)) return digits;
+  if (/^91[6-9]\d{9}$/.test(digits)) return digits.slice(2);
+  return undefined;
+}
+
+function kolkataDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.filter(part => part.type !== "literal").map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+export function validateFutureRepairAppointment(dateValue: string, timeValue: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return false;
+  const date = new Date(`${dateValue}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateValue) return false;
+  if (dateValue <= kolkataDateParts()) return false;
+  if (!/^([0-1]\d|2[0-3]):(00|30)$/.test(timeValue)) return false;
+  const [hour, minute] = timeValue.split(":").map(Number);
+  return hour > 9 && hour < 18 || hour === 9 || hour === 18 && minute === 0;
+}
+
+const repairBookingCreateSchema = z.object({
+  customerName: z.string().trim().min(2).max(100),
+  phoneNumber: z.string().trim().max(20),
+  deviceBrand: z.string().trim().min(2).max(80),
+  deviceModel: z.string().trim().min(1).max(120),
+  repairIssue: z.string().trim().min(2).max(150),
+  issueDescription: z.string().trim().max(5000).optional(),
+  customerAddress: z.string().trim().min(10).max(500),
+  preferredAppointmentDate: z.string().trim(),
+  preferredAppointmentTime: z.string().trim(),
+}).superRefine((input, context) => {
+  if (!normalizeIndianMobile(input.phoneNumber)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["phoneNumber"], message: "Enter a valid Indian mobile number." });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.preferredAppointmentDate)
+    || !validateFutureRepairAppointment(input.preferredAppointmentDate, "10:00")) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["preferredAppointmentDate"], message: "Choose a future appointment date." });
+  }
+  if (!/^([0-1]\d|2[0-3]):(00|30)$/.test(input.preferredAppointmentTime)
+    || !validateFutureRepairAppointment("2099-01-15", input.preferredAppointmentTime)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["preferredAppointmentTime"], message: "Choose an appointment time between 09:00 and 18:00 on a 30-minute boundary." });
+  }
+});
+
+const repairBookingStatusSchema = z.object({
+  status: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]),
+  adminNotes: z.string().trim().max(5000).optional(),
+  expectedStatus: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]).optional(),
+});
+const repairBookingFilterSchema = z.object({
+  status: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]).optional(),
+  search: z.string().trim().max(100).optional(),
+  appointmentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+    const parsed = Date.parse(`${value}T00:00:00.000Z`);
+    return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value;
+  }, "Enter a valid appointment date.").optional(),
+});
+const repairBookingListQuerySchema = repairBookingFilterSchema.extend({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(8),
+});
+const repairBookingExportHeaders = [
+  "Booking reference",
+  "Customer name",
+  "Mobile number",
+  "Device brand",
+  "Device model",
+  "Repair issue",
+  "Description",
+  "Service address",
+  "Preferred appointment date",
+  "Preferred time slot",
+  "Booking status",
+  "Created date",
+  "Last updated date",
+] as const;
+
+function getRepairBookingWhere(query: z.infer<typeof repairBookingFilterSchema>) {
+  const appointmentStart = query.appointmentDate ? new Date(`${query.appointmentDate}T00:00:00.000Z`) : undefined;
+  const appointmentEnd = appointmentStart ? new Date(appointmentStart) : undefined;
+  appointmentEnd?.setUTCDate(appointmentEnd.getUTCDate() + 1);
+  return {
+    ...(query.status ? { status: query.status } : {}),
+    ...(appointmentStart && appointmentEnd ? { preferredAppointmentDate: { gte: appointmentStart, lt: appointmentEnd } } : {}),
+    ...(query.search ? { OR: [
+      { bookingReference: { contains: query.search } },
+      { customerName: { contains: query.search } },
+      { phoneNumber: { contains: query.search } },
+      { deviceBrand: { contains: query.search } },
+      { deviceModel: { contains: query.search } },
+      { repairIssue: { contains: query.search } },
+    ] } : {}),
+  };
+}
+
 const partnershipSchema = z.object({
   companyName: z.string().trim().min(2).max(150), contactName: z.string().trim().min(2).max(100),
   email: z.string().trim().email().max(254), phoneNumber: z.string().trim().min(7).max(25),
@@ -345,6 +457,280 @@ app.post("/partnerships", publicMutationLimiter, async (request, response, next)
   try { const data = await prisma.partnershipEnquiry.create({ data: partnershipSchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your partnership enquiry has been received." }); } catch (error) { next(error); }
 });
 
+async function notifyRepairBookingOwner(booking: OwnerRepairBookingNotification) {
+  try {
+    await sendOwnerRepairBookingNotification(booking);
+  } catch {
+    logger.error(
+      "Owner repair booking notification failed after booking persistence",
+      undefined,
+      {
+        bookingId: booking.id,
+        bookingReference: booking.bookingReference,
+      },
+    );
+  }
+}
+const repairStatusTransitions: Record<string, ReadonlySet<string>> = {
+  PENDING: new Set(["CONFIRMED", "CANCELLED", "REJECTED"]),
+  CONFIRMED: new Set(["TECHNICIAN_ASSIGNED", "CANCELLED", "REJECTED"]),
+  TECHNICIAN_ASSIGNED: new Set(["IN_PROGRESS", "CANCELLED", "REJECTED"]),
+  IN_PROGRESS: new Set(["COMPLETED", "CANCELLED"]),
+  COMPLETED: new Set(),
+  CANCELLED: new Set(),
+  REJECTED: new Set(),
+};
+
+const repairBookingAdminDetailSelect = {
+  id: true,
+  bookingReference: true,
+  customerName: true,
+  phoneNumber: true,
+  deviceBrand: true,
+  deviceModel: true,
+  repairIssue: true,
+  issueDescription: true,
+  customerAddress: true,
+  preferredAppointmentDate: true,
+  preferredAppointmentTime: true,
+  status: true,
+  adminNotes: true,
+  createdAt: true,
+} as const;
+
+export function generateRepairBookingReference() {
+  return `MB-RP-${randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase()}`;
+}
+
+app.post("/repair-bookings", publicMutationLimiter, async (request, response, next) => {
+  try {
+    const input = repairBookingCreateSchema.parse(request.body);
+    const phoneNumber = normalizeIndianMobile(input.phoneNumber);
+    if (!phoneNumber) {
+      response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Enter a valid Indian mobile number." } });
+      return;
+    }
+    const authenticatedUser = await loadUser(request);
+    type PersistedRepairBooking = OwnerRepairBookingNotification & {
+      issueDescription: string | null;
+      status: string;
+      createdAt: Date;
+    };
+    let data: PersistedRepairBooking | undefined;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        data = await prisma.repairBooking.create({
+          data: {
+            bookingReference: generateRepairBookingReference(),
+            customerUserId: authenticatedUser?.role === "CUSTOMER" ? authenticatedUser.id : undefined,
+            customerName: input.customerName,
+            phoneNumber,
+            deviceBrand: input.deviceBrand,
+            deviceModel: input.deviceModel,
+            repairIssue: input.repairIssue,
+            issueDescription: input.issueDescription,
+            customerAddress: input.customerAddress,
+            preferredAppointmentDate: new Date(`${input.preferredAppointmentDate}T00:00:00.000Z`),
+            preferredAppointmentTime: input.preferredAppointmentTime,
+          },
+          select: {
+            id: true,
+            bookingReference: true,
+            customerName: true,
+            phoneNumber: true,
+            deviceBrand: true,
+            deviceModel: true,
+            repairIssue: true,
+            issueDescription: true,
+            customerAddress: true,
+            preferredAppointmentDate: true,
+            preferredAppointmentTime: true,
+            status: true,
+            createdAt: true,
+          },
+        });
+        break;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          if (attempt < 3) continue;
+          response.status(409).json({ error: { code: "BOOKING_REFERENCE_CONFLICT", message: "Could not generate a unique booking reference. Please try again." } });
+          return;
+        }
+        throw error;
+      }
+    }
+    if (!data) {
+      response.status(409).json({ error: { code: "BOOKING_REFERENCE_CONFLICT", message: "Could not generate a unique booking reference. Please try again." } });
+      return;
+    }
+    await notifyRepairBookingOwner(data);
+    response.status(201).json({ data, message: "Your repair booking has been received." });
+  } catch (error) { next(error); }
+});
+
+app.get("/admin/repair-bookings", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = repairBookingListQuerySchema.parse(request.query);
+    const where = getRepairBookingWhere(query);
+    const [rows, total] = await prisma.$transaction([
+      prisma.repairBooking.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+        select: {
+          id: true,
+          bookingReference: true,
+          customerName: true,
+          deviceBrand: true,
+          deviceModel: true,
+          preferredAppointmentDate: true,
+          preferredAppointmentTime: true,
+          status: true,
+          createdAt: true,
+        },
+      }),
+      prisma.repairBooking.count({ where }),
+    ]);
+    response.json({ data: rows, meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } });
+  } catch (error) { next(error); }
+});
+
+app.get("/admin/repair-bookings/export", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = repairBookingFilterSchema.extend({
+      format: z.enum(["csv", "xlsx"]).default("csv"),
+    }).parse(request.query);
+    const bookings = await prisma.repairBooking.findMany({
+      where: getRepairBookingWhere(query),
+      orderBy: { createdAt: "desc" },
+      select: {
+        bookingReference: true,
+        customerName: true,
+        phoneNumber: true,
+        deviceBrand: true,
+        deviceModel: true,
+        repairIssue: true,
+        issueDescription: true,
+        customerAddress: true,
+        preferredAppointmentDate: true,
+        preferredAppointmentTime: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    const rows: RepairExportRow[] = bookings.map(booking => ({
+      "Booking reference": booking.bookingReference,
+      "Customer name": booking.customerName,
+      "Mobile number": booking.phoneNumber,
+      "Device brand": booking.deviceBrand,
+      "Device model": booking.deviceModel,
+      "Repair issue": booking.repairIssue,
+      Description: booking.issueDescription ?? "",
+      "Service address": booking.customerAddress,
+      "Preferred appointment date": booking.preferredAppointmentDate.toISOString().slice(0, 10),
+      "Preferred time slot": booking.preferredAppointmentTime,
+      "Booking status": booking.status,
+      "Created date": booking.createdAt.toISOString(),
+      "Last updated date": booking.updatedAt.toISOString(),
+    }));
+    const filename = `repair-requests-${new Date().toISOString().slice(0, 10)}.${query.format}`;
+    if (query.format === "csv") {
+      response.setHeader("Content-Type", "text/csv; charset=utf-8");
+      response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      response.send(createRepairCsv(repairBookingExportHeaders, rows));
+      return;
+    }
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    response.send(createRepairXlsx(repairBookingExportHeaders, rows, "Repair requests"));
+  } catch (error) { next(error); }
+});
+
+app.get("/admin/repair-bookings/:identifier", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const identifier = getParam(request, "identifier");
+    const booking = await prisma.repairBooking.findFirst({
+      where: { OR: [{ id: identifier }, { bookingReference: identifier }] },
+      select: repairBookingAdminDetailSelect,
+    });
+    if (!booking) {
+      response.status(404).json({ error: { code: "NOT_FOUND", message: "Repair booking not found." } });
+      return;
+    }
+    response.json({ data: booking });
+  } catch (error) { next(error); }
+});
+
+app.patch("/admin/repair-bookings/:identifier/status", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
+  try {
+    const identifier = getParam(request, "identifier");
+    const input = repairBookingStatusSchema.parse(request.body);
+    let outcome:
+      | { kind: "not_found" }
+      | { kind: "conflict" }
+      | { kind: "invalid_transition" }
+      | { kind: "updated"; id: string };
+    try {
+      outcome = await prisma.$transaction(async transaction => {
+        const current = await transaction.repairBooking.findFirst({
+          where: { OR: [{ id: identifier }, { bookingReference: identifier }] },
+          select: { id: true, status: true },
+        });
+        if (!current) return { kind: "not_found" as const };
+        if (input.expectedStatus && input.expectedStatus !== current.status) return { kind: "conflict" as const };
+        if (!repairStatusTransitions[current.status]?.has(input.status)) return { kind: "invalid_transition" as const };
+        const updatedCount = await transaction.repairBooking.updateMany({
+          where: { id: current.id, status: current.status },
+          data: { status: input.status, adminNotes: input.adminNotes },
+        });
+        if (updatedCount.count !== 1) return { kind: "conflict" as const };
+        const changedAt = new Date();
+        await transaction.activityLog.create({
+          data: {
+            userId: request.user!.id,
+            action: "UPDATE_STATUS",
+            entity: "REPAIR_BOOKING",
+            entityId: current.id,
+            metadata: {
+              previousStatus: current.status,
+              newStatus: input.status,
+              administratorId: request.user!.id,
+              timestamp: changedAt.toISOString(),
+            },
+            createdAt: changedAt,
+          },
+        });
+        return { kind: "updated" as const, id: current.id };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+        response.status(409).json({ error: { code: "STATUS_CONFLICT", message: "The booking changed concurrently. Reload it and retry." } });
+        return;
+      }
+      throw error;
+    }
+    if (outcome.kind === "not_found") {
+      response.status(404).json({ error: { code: "NOT_FOUND", message: "Repair booking not found." } });
+      return;
+    }
+    if (outcome.kind === "conflict") {
+      response.status(409).json({ error: { code: "STATUS_CONFLICT", message: "The booking status changed. Reload it and retry." } });
+      return;
+    }
+    if (outcome.kind === "invalid_transition") {
+      response.status(400).json({ error: { code: "INVALID_STATUS_TRANSITION", message: "This booking status transition is not allowed." } });
+      return;
+    }
+    const booking = await prisma.repairBooking.findUnique({
+      where: { id: outcome.id },
+      select: repairBookingAdminDetailSelect,
+    });
+    response.json({ data: booking });
+  } catch (error) { next(error); }
+});
+
 app.post("/auth/login", loginRequestLimiter, async (request, response, next) => {
   try {
     const { email, password } = loginSchema.parse(request.body);
@@ -542,16 +928,52 @@ app.post("/admin/product-images", requireAuth, requireRoles(...adminRoles), admi
   }
 });
 
-app.get("/admin/dashboard", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), async (_request, response, next) => {
+app.get("/admin/dashboard", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), async (request, response, next) => {
   try {
     const [totalProducts, publishedProducts, inventory, newContacts, newTradeIns, newPartnerships, activity] = await prisma.$transaction([
       prisma.product.count(), prisma.product.count({ where: { isPublished: true } }), prisma.product.aggregate({ _sum: { stockQuantity: true } }),
       prisma.contactEnquiry.count({ where: { status: "NEW" } }), prisma.tradeInEnquiry.count({ where: { status: "NEW" } }), prisma.partnershipEnquiry.count({ where: { status: "NEW" } }),
       prisma.activityLog.findMany({ take: 10, orderBy: { createdAt: "desc" }, include: { user: { select: { name: true, role: true } } } }),
     ]);
-    response.json({ data: { totalProducts, publishedProducts, inventoryUnits: inventory._sum.stockQuantity ?? 0, newContacts, newTradeIns, newPartnerships, activity } });
+    let repairBookings;
+    if (request.user!.role === UserRole.ADMIN || request.user!.role === UserRole.FOUNDER) {
+      const [totalRequests, pendingRequests, confirmedRequests, inProgressRepairs, completedRepairs, recentRequests] = await prisma.$transaction([
+        prisma.repairBooking.count(),
+        prisma.repairBooking.count({ where: { status: "PENDING" } }),
+        prisma.repairBooking.count({ where: { status: "CONFIRMED" } }),
+        prisma.repairBooking.count({ where: { status: "IN_PROGRESS" } }),
+        prisma.repairBooking.count({ where: { status: "COMPLETED" } }),
+        prisma.repairBooking.findMany({
+          take: 5,
+          orderBy: { createdAt: "desc" },
+          select: {
+            bookingReference: true,
+            deviceBrand: true,
+            deviceModel: true,
+            status: true,
+            preferredAppointmentDate: true,
+            preferredAppointmentTime: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+      repairBookings = { totalRequests, pendingRequests, confirmedRequests, inProgressRepairs, completedRepairs, recentRequests };
+    }
+    response.json({
+      data: {
+        totalProducts,
+        publishedProducts,
+        inventoryUnits: inventory._sum.stockQuantity ?? 0,
+        newContacts,
+        newTradeIns,
+        newPartnerships,
+        activity,
+        ...(repairBookings ? { repairBookings } : {}),
+      },
+    });
   } catch (error) { next(error); }
 });
+
 
 app.get("/admin/products", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), async (request, response, next) => {
   try {

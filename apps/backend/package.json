@@ -17,8 +17,8 @@
     "test:sell-mobile:integration": "node scripts/run-sell-mobile-integration.mjs",
     "db:deploy": "prisma migrate deploy",
     "provision:admin": "tsx src/scripts/provision-admin.ts",
-    "provision:founder": "tsx src/scripts/provision-founder.ts"
-    ,"seed:sell-mobile-catalog": "tsx src/scripts/seed-sell-mobile-catalog.ts"
+    "provision:founder": "tsx src/scripts/provision-founder.ts",
+    "seed:sell-mobile-catalog": "tsx src/scripts/seed-sell-mobile-catalog.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.1.0",
@@ -27,6 +27,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
+    "fflate": "^0.8.4",
     "file-type": "^22.3.0",
     "helmet": "^8.0.0",
     "image-size": "^2.1.0",

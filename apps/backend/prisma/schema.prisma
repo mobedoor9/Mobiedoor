@@ -91,6 +91,15 @@ enum SellMobilePaymentStatus {
   GATEWAY_CONFIRMED
 }
 
+enum RepairBookingStatus {
+  PENDING
+  CONFIRMED
+  TECHNICIAN_ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  REJECTED
+}
 enum SellMobileEvidenceKind {
   FRONT
   BACK
@@ -127,6 +136,8 @@ model User {
   sellMobileCreatedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyCreator")
   sellMobileApprovedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyApprover")
   sellMobileReviewedPricingPolicies SellMobilePricingPolicy[] @relation("SellMobilePricingPolicyReviewer")
+  repairBookings          RepairBooking[] @relation("RepairCustomer")
+  assignedRepairBookings  RepairBooking[] @relation("RepairAssignee")
 
   @@map("users")
 }
@@ -185,6 +196,34 @@ model TradeInEnquiry {
   @@map("trade_in_enquiries")
 }
 
+model RepairBooking {
+  id                       String              @id @default(cuid())
+  bookingReference         String              @unique @map("booking_reference") @db.VarChar(32)
+  customerUserId           String?             @map("customer_user_id")
+  customerName             String              @map("customer_name") @db.VarChar(100)
+  phoneNumber              String              @map("phone_number") @db.VarChar(10)
+  deviceBrand              String              @map("device_brand") @db.VarChar(80)
+  deviceModel              String              @map("device_model") @db.VarChar(120)
+  repairIssue              String              @map("repair_issue") @db.VarChar(150)
+  issueDescription         String?              @map("issue_description") @db.Text
+  customerAddress          String              @map("customer_address") @db.Text
+  preferredAppointmentDate DateTime            @map("preferred_appointment_date") @db.Date
+  preferredAppointmentTime String              @map("preferred_appointment_time") @db.VarChar(5)
+  status                   RepairBookingStatus @default(PENDING)
+  adminNotes               String?              @map("admin_notes") @db.Text
+  assigneeId               String?              @map("assignee_id")
+  createdAt                DateTime             @default(now()) @map("created_at")
+  updatedAt                DateTime             @updatedAt @map("updated_at")
+  customer                 User?                @relation("RepairCustomer", fields: [customerUserId], references: [id], onDelete: Restrict)
+  assignee                User?                @relation("RepairAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([customerUserId, createdAt])
+  @@index([assigneeId, status, createdAt])
+  @@index([phoneNumber])
+  @@index([preferredAppointmentDate, status])
+  @@map("repair_bookings")
+}
 model PartnershipEnquiry {
   id           String   @id @default(cuid())
   companyName  String   @map("company_name")

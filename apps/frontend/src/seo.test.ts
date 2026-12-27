@@ -42,6 +42,14 @@ describe("SEO route metadata", () => {
     expect(resolveSeoMetadata("/services").description).toBe(IT_DESCRIPTION);
   });
 
+  it("publishes the dedicated Repair booking page", () => {
+    expect(resolveSeoMetadata("/repair-booking")).toMatchObject({
+      title: "Book a Device Repair | Mobedoor",
+      canonical: "https://www.mobedoor.com/repair-booking",
+      robots: "index, follow",
+    });
+  });
+
   it("normalizes public aliases and trailing slashes", () => {
     expect(resolveSeoMetadata("/devices/").canonical).toBe(
       "https://www.mobedoor.com/products",
@@ -90,6 +98,7 @@ describe("SEO route metadata", () => {
       "/services",
       "/products",
       "/trade-in",
+      "/repair-booking",
       "/partnership",
       "/contact",
       "/how-it-works",

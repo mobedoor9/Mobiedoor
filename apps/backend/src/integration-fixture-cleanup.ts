@@ -4,6 +4,7 @@ export type IntegrationFixtureIds = {
   productIds: string[];
   userIds: string[];
   enquiryIds: string[];
+  repairBookingIds: string[];
   sessionIds: string[];
   activityLogIds: string[];
   inventoryAdjustmentIds: string[];
@@ -15,11 +16,11 @@ function uniqueIds(ids: string[]) {
 
 export async function trackIntegrationFixtureDependents(
   prisma: PrismaClient,
-  fixtureIds: Pick<IntegrationFixtureIds, "productIds" | "userIds" | "enquiryIds">,
+  fixtureIds: Pick<IntegrationFixtureIds, "productIds" | "userIds" | "enquiryIds" | "repairBookingIds">,
 ) {
   const productIds = uniqueIds(fixtureIds.productIds);
   const userIds = uniqueIds(fixtureIds.userIds);
-  const entityIds = uniqueIds([...productIds, ...fixtureIds.enquiryIds]);
+  const entityIds = uniqueIds([...productIds, ...fixtureIds.enquiryIds, ...fixtureIds.repairBookingIds]);
   const [sessions, activityLogs, inventoryAdjustments] = await prisma.$transaction([
     prisma.session.findMany({
       where: { userId: { in: userIds } },
@@ -46,11 +47,13 @@ export async function cleanupIntegrationTestFixtures(prisma: PrismaClient, fixtu
   const productIds = uniqueIds(fixtureIds.productIds);
   const userIds = uniqueIds(fixtureIds.userIds);
   const enquiryIds = uniqueIds(fixtureIds.enquiryIds);
+  const repairBookingIds = uniqueIds(fixtureIds.repairBookingIds);
 
   await prisma.$transaction(async transaction => {
     await transaction.activityLog.deleteMany({ where: { id: { in: uniqueIds(fixtureIds.activityLogIds) } } });
     await transaction.session.deleteMany({ where: { id: { in: uniqueIds(fixtureIds.sessionIds) } } });
     await transaction.inventoryAdjustment.deleteMany({ where: { id: { in: uniqueIds(fixtureIds.inventoryAdjustmentIds) } } });
+    await transaction.repairBooking.deleteMany({ where: { id: { in: repairBookingIds } } });
     await transaction.contactEnquiry.deleteMany({ where: { id: { in: enquiryIds } } });
     await transaction.product.deleteMany({ where: { id: { in: productIds } } });
     await transaction.user.deleteMany({ where: { id: { in: userIds } } });

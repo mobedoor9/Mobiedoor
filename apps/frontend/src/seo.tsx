@@ -48,6 +48,11 @@ const PAGE_METADATA: Record<string, { title: string; description: string }> = {
     description:
       "Submit your device details to Mobedoor and let our team review your trade-in enquiry.",
   },
+  "/repair-booking": {
+    title: "Book a Device Repair | Mobedoor",
+    description:
+      "Request a Mobedoor device repair appointment. Share your device details, describe the issue and choose a preferred date and time.",
+  },
   "/partnership": {
     title: "Business Partnerships | MOB-E-DOOR Technologies",
     description:

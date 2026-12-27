@@ -37,7 +37,7 @@ import SellMobilePage from "./features/sell-mobile/SellMobilePage";
 import AdminSellMobilePage from "./features/sell-mobile/AdminSellMobilePage";
 import { SELL_MOBILE_ADMIN_ROUTE, SELL_MOBILE_ROUTE } from "./features/sell-mobile/routes";
 import { RepairBookingPage } from "./repair-booking";
-import { canManageRepairBookings, RepairBookingsPanel } from "./repair-admin";
+import { RepairBookingsPanel } from "./repair-admin";
 import {
   catalogueRetryCount,
   catalogueRetryDelay,
@@ -1225,7 +1225,7 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
       }) : <div className="admin-empty">No requests match this view.</div>}</div>
       <div className="pagination"><button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button><span>Server page {page}</span><button type="button" disabled={!list.data || list.data.length < 8} onClick={() => setPage(page + 1)}>Next</button></div>
     </>}
-    {tab === "repair" && canManageRepairBookings("ADMIN") && <RepairBookingsPanel />}
+    {tab === "repair" && canManage && <RepairBookingsPanel />}
     {tab === "inventory" && <InventoryPanel products={inventory.data ?? []} adjust={adjust.mutate} canManage={canManage} onDelete={product => requestDelete(`/admin/products/${product.id}`, product.name)} />}
     {tab === "history" && <InventoryHistoryPanel history={history.data ?? []} canManage={canManage} onDelete={item => requestDelete(`/admin/inventory/history/${item.id}`, `inventory adjustment for ${item.product.name}`)} />}
     {tab === "activity" && <><div className="operations-toolbar"><input value={activityAction} onChange={event => setActivityAction(event.target.value)} placeholder="Action" /><input value={activityUser} onChange={event => setActivityUser(event.target.value)} placeholder="User ID" /><label>From <input type="date" value={activityFrom} onChange={event => setActivityFrom(event.target.value)} /></label><label>To <input type="date" value={activityTo} onChange={event => setActivityTo(event.target.value)} /></label></div><div className="admin-table">{(activity.data ?? []).map(item => <div className="admin-table-row activity-row" key={item.id}><span><strong>{item.action}</strong><small>{item.entity}</small></span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${item.action} activity record`} title="Delete activity record" onClick={() => requestDelete(`/admin/activity/${item.id}`, `${item.action} activity record`)}><Trash2 size={16} /></button>}</div>)}</div></>}

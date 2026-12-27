@@ -144,7 +144,8 @@ export function validateFutureRepairAppointment(dateValue: string, timeValue: st
   if (dateValue <= todayIndia) return false;
   if (!/^([0-1]\d|2[0-3]):(00|30)$/.test(timeValue)) return false;
   const [hour, minute] = timeValue.split(":").map(Number);
-  return (hour === 9 || hour === 18) ? minute === 0 : hour > 9 && hour < 18;
+  if (hour >= 9 && hour < 18) return minute === 0 || minute === 30;
+  return hour === 18 && minute === 0;
 }
 
 export function generateRepairBookingReference() {

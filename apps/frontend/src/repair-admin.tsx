@@ -60,6 +60,7 @@ export function getAdminOperationTabs(currentRole: string): Array<[string, strin
   const canManage = canManageRepairBookings(currentRole);
   const tabs: Array<[string, string]> = [
     ["enquiries", "Contact"],
+    ["tradeins", "Trade-in"],
     ["partnerships", "Partnerships"],
     ["inventory", "Inventory"],
     ["history", "Inventory history"],

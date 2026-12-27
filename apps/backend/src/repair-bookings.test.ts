@@ -87,6 +87,8 @@ describe("Repair booking backend", () => {
 
   it("validates future repair appointments", () => {
     expect(validateFutureRepairAppointment(futureDate(), "10:30")).toBe(true);
+    expect(validateFutureRepairAppointment(futureDate(), "09:30")).toBe(true);
+    expect(validateFutureRepairAppointment(futureDate(), "18:00")).toBe(true);
     expect(validateFutureRepairAppointment("2020-01-01", "10:30")).toBe(false);
     expect(validateFutureRepairAppointment(futureDate(), "18:30")).toBe(false);
   });

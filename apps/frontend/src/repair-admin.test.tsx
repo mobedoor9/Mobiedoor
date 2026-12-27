@@ -31,11 +31,11 @@ function renderPanel(client: QueryClient) {
 }
 
 describe("Repair admin navigation and access", () => {
-  it.each(["ADMIN", "FOUNDER"])("%s receives Repair instead of Trade-in and retains other admin tabs", role => {
+  it.each(["ADMIN", "FOUNDER"])("%s receives both Repair and Trade-in and retains other admin tabs", role => {
     const labels = getAdminOperationTabs(role).map(([, label]) => label);
 
     expect(labels).toContain("Repair");
-    expect(labels).not.toContain("Trade-in");
+    expect(labels).toContain("Trade-in");
     expect(labels).toEqual(expect.arrayContaining([
       "Contact",
       "Partnerships",

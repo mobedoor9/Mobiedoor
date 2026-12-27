@@ -3500,3 +3500,4 @@ h1, h2, h3 { color: var(--brand-navy); }
   .repair-admin-detail-grid { grid-template-columns: minmax(0, 1fr); gap: 13px; }
   .repair-admin-status-action { align-items: stretch; flex-direction: column; }
   .repair-admin-status-action > span { padding-bottom: 0; }
+}

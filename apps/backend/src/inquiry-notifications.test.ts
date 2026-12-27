@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createOwnerInquiryNotifier,
+  createOwnerRepairBookingNotifier,
   ResendApiError,
   type OwnerInquiryNotification,
+  type OwnerRepairBookingNotification,
 } from "./inquiry-notifications.js";
 
 const inquiry: OwnerInquiryNotification = {
@@ -14,6 +16,20 @@ const inquiry: OwnerInquiryNotification = {
   description: "First line\nSecond line <script>alert('no')</script>",
   submittedAt: new Date("2026-03-01T10:30:00.000Z"),
   adminDashboardUrl: "https://www.example.test/admin#operations",
+};
+
+const repairBooking: OwnerRepairBookingNotification = {
+  id: "repair-booking-test-123",
+  bookingReference: "MB-RP-1234567890ABCDEF",
+  customerName: "Repair Customer",
+  phoneNumber: "9876543210",
+  deviceBrand: "Samsung",
+  deviceModel: "Galaxy S21",
+  repairIssue: "Screen damage",
+  issueDescription: "Display glass is cracked",
+  preferredAppointmentDate: new Date("2026-03-02T00:00:00.000Z"),
+  preferredAppointmentTime: "10:30",
+  customerAddress: "42 <Hill> Road, Pune",
 };
 
 describe("owner inquiry email notifications", () => {
@@ -114,6 +130,83 @@ describe("owner inquiry email notifications", () => {
         code: "invalid_from",
         message: "The sender [redacted] is not verified.",
       },
+    });
+  });
+
+  describe("owner repair booking email notifications", () => {
+    it("sends the booking details only to the owner with escaped HTML and a record idempotency key", async () => {
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+        JSON.stringify({ id: "resend-repair-email-123" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ));
+      const notify = createOwnerRepairBookingNotifier({
+        apiKey: "test-resend-key",
+        from: "Mobedoor <notifications@example.test>",
+        fetcher,
+      });
+
+      await expect(notify(repairBooking)).resolves.toBe("resend-repair-email-123");
+
+      expect(fetcher).toHaveBeenCalledOnce();
+      const [url, options] = fetcher.mock.calls[0];
+      expect(url).toBe("https://api.resend.com/emails");
+      expect(options?.headers).toMatchObject({
+        Authorization: "Bearer test-resend-key",
+        "Idempotency-Key": "repair-booking/repair-booking-test-123",
+      });
+      const body = JSON.parse(String(options?.body)) as {
+        to: string[];
+        subject: string;
+        text: string;
+        html: string;
+      };
+      expect(body.to).toEqual(["mobiedoor3@gmail.com"]);
+      expect(body.subject).toBe("New Mobedoor Repair Booking — MB-RP-1234567890ABCDEF");
+      expect(body.text).toContain("Booking reference:\nMB-RP-1234567890ABCDEF");
+      expect(body.text).toContain("Customer name:\nRepair Customer");
+      expect(body.text).toContain("Customer mobile:\n9876543210");
+      expect(body.text).toContain("Device:\nSamsung Galaxy S21");
+      expect(body.text).toContain("Repair issue:\nScreen damage");
+      expect(body.text).toContain("Additional issue details:\nDisplay glass is cracked");
+      expect(body.text).toContain("Preferred appointment:\n2026-03-02 10:30");
+      expect(body.text).toContain("Service address:\n42 <Hill> Road, Pune");
+      expect(body.html).toContain("42 &lt;Hill&gt; Road, Pune");
+      expect(body.html).not.toContain("42 <Hill> Road, Pune");
+    });
+
+    it("reuses the same provider idempotency key for retries of one persisted booking", async () => {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(new Response(
+        JSON.stringify({ id: "resend-repair-email-123" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )));
+      const notify = createOwnerRepairBookingNotifier({
+        apiKey: "test-resend-key",
+        from: "notifications@example.test",
+        fetcher,
+      });
+
+      await notify(repairBooking);
+      await notify(repairBooking);
+
+      expect(fetcher.mock.calls.map(([, options]) => new Headers(options?.headers).get("Idempotency-Key")))
+        .toEqual(["repair-booking/repair-booking-test-123", "repair-booking/repair-booking-test-123"]);
+    });
+
+    it("sanitizes provider diagnostics that echo Repair customer data", async () => {
+      const notify = createOwnerRepairBookingNotifier({
+        apiKey: "test-resend-key",
+        from: "notifications@example.test",
+        fetcher: vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+          message: `Rejected address ${repairBooking.customerAddress}`,
+        }), { status: 400 })),
+      });
+
+      await expect(notify(repairBooking)).rejects.toMatchObject({
+        httpStatus: 400,
+        providerError: {
+          message: "Provider error message unavailable or omitted for privacy.",
+        },
+      });
     });
   });
 

@@ -43,6 +43,9 @@ import {
 import { AuthStatusUnavailable } from "./auth-status";
 import SellMobilePage from "./features/sell-mobile/SellMobilePage";
 import AdminSellMobilePage from "./features/sell-mobile/AdminSellMobilePage";
+import { AdminDashboardOverview, AdminDashboardQueryStatus, AdminQueryError, type AdminDashboardData } from "./admin-dashboard";
+import { RepairBookingPage } from "./repair-booking";
+import { canManageRepairBookings, getAdminOperationTabs, RepairBookingsPanel } from "./repair-admin";
 import { SELL_MOBILE_ADMIN_ROUTE, SELL_MOBILE_ROUTE } from "./features/sell-mobile/routes";
 import {
   catalogueRetryCount,
@@ -338,7 +341,7 @@ function MobileFloatingNavigation() {
     { label: "Home", to: "/", icon: HomeIcon, end: true },
     { label: "Buy", to: "/devices", icon: ShoppingBag },
     { label: "Sell", to: "/sell-mobile", icon: Smartphone },
-    { label: "Repair", to: "/services", icon: Wrench },
+    { label: "Repair", to: "/repair-booking", icon: Wrench },
     { label: "Profile", to: "/account", icon: UserRound },
   ];
   return (
@@ -1247,7 +1250,7 @@ function AdminOperations({ canManage, currentRole }: { canManage: boolean; curre
     setDeleteNotice(null);
     setDeleteTarget({ path, label });
   };
-  const tabs = [["enquiries", "Contact"], ["tradeins", "Trade-in"], ["partnerships", "Partnerships"], ["inventory", "Inventory"], ["history", "Inventory history"], ["activity", "Activity"], ["categories", "Categories"], ...(canManage ? [["staff", "Staff"], ["settings", "Content"]] : [])];
+  const tabs = getAdminOperationTabs(currentRole);
   const downloadExport = async (format: "csv" | "xlsx") => {
     const queue = tab === "tradeins" ? "trade" : tab === "partnerships" ? "partnership" : "contact";
     const params = new URLSearchParams({ queue, format, ...(status !== "ALL" ? { status } : {}), ...(search ? { search } : {}) });
@@ -1300,6 +1303,7 @@ function AdminOperations({ canManage, currentRole }: { canManage: boolean; curre
       }) : <div className="admin-empty">No requests match this view.</div>}</div>
       <div className="pagination"><button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button><span>Server page {page}</span><button type="button" disabled={!list.data || list.data.length < 8} onClick={() => setPage(page + 1)}>Next</button></div>
     </>}
+    {tab === "repair" && canManageRepairBookings(currentRole) && <RepairBookingsPanel />}
     {tab === "inventory" && <InventoryPanel products={inventory.data ?? []} adjust={adjust.mutate} canManage={canManage} onDelete={product => requestDelete(`/admin/products/${product.id}`, product.name)} />}
     {tab === "history" && <InventoryHistoryPanel history={history.data ?? []} canManage={canManage} onDelete={item => requestDelete(`/admin/inventory/history/${item.id}`, `inventory adjustment for ${item.product.name}`)} />}
     {tab === "activity" && <><div className="operations-toolbar"><input value={activityAction} onChange={event => setActivityAction(event.target.value)} placeholder="Action" /><input value={activityUser} onChange={event => setActivityUser(event.target.value)} placeholder="User ID" /><label>From <input type="date" value={activityFrom} onChange={event => setActivityFrom(event.target.value)} /></label><label>To <input type="date" value={activityTo} onChange={event => setActivityTo(event.target.value)} /></label></div><div className="admin-table">{(activity.data ?? []).map(item => <div className="admin-table-row activity-row" key={item.id}><span><strong>{item.action}</strong><small>{item.entity}</small></span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${item.action} activity record`} title="Delete activity record" onClick={() => requestDelete(`/admin/activity/${item.id}`, `${item.action} activity record`)}><Trash2 size={16} /></button>}</div>)}</div></>}
@@ -1428,7 +1432,7 @@ function AdminDashboard() {
   const navigate = useNavigate();
   const me = useAuthUserQuery();
   const authState = resolveAuthQueryState(me);
-  const dashboard = useQuery<{ totalProducts: number; publishedProducts: number; inventoryUnits: number; newContacts: number; newTradeIns: number; newPartnerships: number }>({ queryKey: ["admin-dashboard"], queryFn: () => apiRequest<{ totalProducts: number; publishedProducts: number; inventoryUnits: number; newContacts: number; newTradeIns: number; newPartnerships: number }>("/admin/dashboard").then(result => result.data), enabled: authState.status === "authenticated" });
+  const dashboard = useQuery<AdminDashboardData>({ queryKey: ["admin-dashboard"], queryFn: () => apiRequest<AdminDashboardData>("/admin/dashboard").then(result => result.data), enabled: authState.status === "authenticated" });
   const products = useQuery<Product[]>({ queryKey: ["admin-products"], queryFn: () => apiRequest<Product[]>("/admin/products").then(result => result.data), enabled: authState.status === "authenticated" });
   const logout = useMutation({ mutationFn: () => apiRequest<null>("/auth/logout", { method: "POST" }), onSuccess: () => { clearAuthenticatedQueryCache(queryClient); navigate("/login", { replace: true }); } });
   const removeProduct = useMutation({ mutationFn: (id: string) => apiRequest<null>(`/admin/products/${id}`, { method: "DELETE" }), onSuccess: () => products.refetch() });
@@ -1442,7 +1446,67 @@ function AdminDashboard() {
   if (authState.user.role === "CUSTOMER") return <Navigate to="/account" replace />;
   const currentUser = authState.user;
   const stats = dashboard.data;
-  return <div className="admin-shell"><aside className="admin-sidebar"><Logo /><Link to="/profile" className="admin-user" aria-label="Open profile"><span>{currentUser.name.slice(0, 1)}</span><div><strong>{currentUser.name}</strong><small>{currentUser.role}</small></div></Link><nav><NavLink to="/admin" end><LayoutDashboard size={17} /> Overview</NavLink><a href="#products"><PackageCheck size={17} /> Products</a><a href="#operations"><CircleHelp size={17} /> Operations</a>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <a href="#operations"><Users size={17} /> Management</a>}</nav><button className="admin-logout" disabled={logout.isPending} onClick={() => logout.mutate()}><LogOut size={17} /> {logout.isPending ? "Signing out..." : "Sign out"}</button></aside><main className="admin-main"><div className="admin-topbar"><div><p className="eyebrow">Mobedoor operations</p><h1>Hello, {currentUser.name}.</h1></div><span className="secure-badge"><ShieldCheck size={15} /> Secure workspace</span></div>{authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}{dashboard.isLoading && <div className="admin-panel"><p className="admin-muted">Loading dashboard data...</p></div>}{dashboard.isError && <div className="admin-panel form-status form-error" role="alert">Dashboard data could not be loaded. Please refresh or sign in again.</div>}{!dashboard.isLoading && !dashboard.isError && <><div className="admin-stats">{[["Total products", stats?.totalProducts ?? 0], ["Published", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["New contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="admin-stat" key={label as string}><span>{label}</span><strong>{value}</strong></div>)}</div><section className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Live overview</p><h2>Business signals</h2></div></div><div className="admin-chart">{[["Published products", stats?.publishedProducts ?? 0], ["Inventory units", stats?.inventoryUnits ?? 0], ["Contact enquiries", stats?.newContacts ?? 0], ["Trade-in requests", stats?.newTradeIns ?? 0], ["Partnership requests", stats?.newPartnerships ?? 0]].map(([label, value]) => <div className="chart-row" key={label as string}><span>{label}</span><div className="chart-track"><i style={{ width: `${Math.min(100, Number(value) === 0 ? 0 : Math.max(8, Number(value) / Math.max(1, Number(stats?.inventoryUnits ?? 1)) * 100))}%` }} /></div><strong>{value}</strong></div>)}</div></section><section id="products" className="admin-panel"><div className="admin-panel-heading"><div><p className="eyebrow">Catalogue</p><h2>Product inventory</h2></div>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <Button to="/admin/products/new"><Plus size={16} /> Add product</Button>}</div>{products.isLoading ? <p className="admin-muted">Loading products...</p> : products.isError ? <p className="form-status form-error" role="alert">Products could not be loaded.</p> : products.data?.length ? <div className="admin-table"><div className="admin-table-row admin-table-head"><span>Product</span><span>SKU</span><span>Stock</span><span>Status</span><span>Action</span></div>{products.data.map(product => <div className="admin-table-row" key={product.id}><span><strong>{product.name}</strong><small>{product.brand} · {product.condition.replace("_", " ")}</small></span><span>{product.sku ?? "—"}</span><span>{product.stockQuantity}</span><span className={product.isPublished ? "status-live" : "status-draft"}>{product.isPublished ? "Published" : "Draft"}</span><span>{(currentUser.role === "ADMIN" || currentUser.role === "FOUNDER") && <><Link className="small-action" to={`/admin/products/${product.id}/edit`}>Edit</Link><button type="button" className="small-action" onClick={() => publishProduct.mutate({ id: product.id, isPublished: !product.isPublished })}>{product.isPublished ? "Unpublish" : "Publish"}</button><button type="button" className="icon-button" title="Delete product" onClick={() => { if (window.confirm("Delete this product?")) removeProduct.mutate(product.id); }}><Trash2 size={16} /></button></>}</span></div>)}</div> : <div className="admin-empty">No products have been created yet.</div>}</section><div id="operations"><AdminOperations canManage={currentUser.role === "ADMIN" || currentUser.role === "FOUNDER"} currentRole={currentUser.role} /></div></>}</main></div>;
+  const canManageRepairs = canManageRepairBookings(currentUser.role);
+  return <div className="admin-shell">
+    <aside className="admin-sidebar">
+      <Logo />
+      <Link to="/profile" className="admin-user" aria-label="Open profile">
+        <span>{currentUser.name.slice(0, 1)}</span>
+        <div><strong>{currentUser.name}</strong><small>{currentUser.role}</small></div>
+      </Link>
+      <nav>
+        <NavLink to="/admin" end><LayoutDashboard size={17} /> Overview</NavLink>
+        <a href="#products"><PackageCheck size={17} /> Products</a>
+        <a href="#operations"><CircleHelp size={17} /> Operations</a>
+        {canManageRepairs && <a href="#operations"><Users size={17} /> Management</a>}
+      </nav>
+      <button className="admin-logout" disabled={logout.isPending} onClick={() => logout.mutate()}>
+        <LogOut size={17} /> {logout.isPending ? "Signing out..." : "Sign out"}
+      </button>
+    </aside>
+    <main className="admin-main">
+      <div className="admin-topbar">
+        <div><p className="eyebrow">Mobedoor operations</p><h1>Hello, {currentUser.name}.</h1></div>
+        <span className="secure-badge"><ShieldCheck size={15} /> Secure workspace</span>
+      </div>
+      {authState.verificationFailed && <AuthVerificationNotice onRetry={() => { void me.refetch(); }} />}
+      <AdminDashboardQueryStatus
+        isLoading={dashboard.isLoading}
+        isError={dashboard.isError}
+        isFetching={dashboard.isFetching}
+        onRetry={() => { void dashboard.refetch(); }}
+      >
+        {stats && <AdminDashboardOverview data={stats} canManageRepairs={canManageRepairs} />}
+        <section id="products" className="admin-panel">
+          <div className="admin-panel-heading">
+            <div><p className="eyebrow">Catalogue</p><h2>Product inventory</h2></div>
+            {canManageRepairs && <Button to="/admin/products/new"><Plus size={16} /> Add product</Button>}
+          </div>
+          {products.isLoading ? <p className="admin-muted">Loading products...</p>
+            : products.isError ? <AdminQueryError
+              message="Products could not be loaded."
+              retryLabel="Retry products"
+              isFetching={products.isFetching}
+              onRetry={() => { void products.refetch(); }}
+            />
+              : products.data?.length ? <div className="admin-table">
+                <div className="admin-table-row admin-table-head"><span>Product</span><span>SKU</span><span>Stock</span><span>Status</span><span>Action</span></div>
+                {products.data.map(product => <div className="admin-table-row" key={product.id}>
+                  <span><strong>{product.name}</strong><small>{product.brand} · {product.condition.replace("_", " ")}</small></span>
+                  <span>{product.sku ?? "—"}</span><span>{product.stockQuantity}</span>
+                  <span className={product.isPublished ? "status-live" : "status-draft"}>{product.isPublished ? "Published" : "Draft"}</span>
+                  <span>{canManageRepairs && <>
+                    <Link className="small-action" to={`/admin/products/${product.id}/edit`}>Edit</Link>
+                    <button type="button" className="small-action" onClick={() => publishProduct.mutate({ id: product.id, isPublished: !product.isPublished })}>{product.isPublished ? "Unpublish" : "Publish"}</button>
+                    <button type="button" className="icon-button" title="Delete product" onClick={() => { if (window.confirm("Delete this product?")) removeProduct.mutate(product.id); }}><Trash2 size={16} /></button>
+                  </>}</span>
+                </div>)}
+              </div> : <div className="admin-empty">No products have been created yet.</div>}
+        </section>
+        <div id="operations"><AdminOperations canManage={canManageRepairs} currentRole={currentUser.role} /></div>
+      </AdminDashboardQueryStatus>
+    </main>
+  </div>;
 }
 
 function AdminProductForm({ productId }: { productId?: string }) {
@@ -1540,7 +1604,7 @@ function ImageUpload({ initialUrl, onUploaded, onRemoved }: { initialUrl?: strin
   </div>;
 }
 
-function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/profile" element={<EmployeeProfile />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
+function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/profile" element={<EmployeeProfile />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/repair-booking" element={<RepairBookingPage />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
 
 function AdminProductEdit() { const { productId } = useParams(); return <AdminProductForm productId={productId} />; }
 

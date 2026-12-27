@@ -1,8 +1,21 @@
 import "dotenv/config";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanupIntegrationTestFixtures, trackIntegrationFixtureDependents, type IntegrationFixtureIds } from "./integration-fixture-cleanup.js";
 import { validateTestDatabaseUrl } from "./integration-test-database.js";
+
+const { ownerInquiryNotificationMock, ownerRepairBookingNotificationMock } = vi.hoisted(() => ({
+  ownerInquiryNotificationMock: vi.fn().mockResolvedValue("mock-owner-inquiry-email-id"),
+  ownerRepairBookingNotificationMock: vi.fn().mockResolvedValue("mock-owner-repair-email-id"),
+}));
+vi.mock("./inquiry-notifications.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./inquiry-notifications.js")>();
+  return {
+    ...actual,
+    sendOwnerInquiryNotification: ownerInquiryNotificationMock,
+    sendOwnerRepairBookingNotification: ownerRepairBookingNotificationMock,
+  };
+});
 
 const configuredTestDatabaseUrl = process.env.TEST_DATABASE_URL;
 const testDatabaseUrl = configuredTestDatabaseUrl?.trim()
@@ -26,6 +39,7 @@ if (!testDatabaseUrl) {
     productIds: [],
     userIds: [],
     enquiryIds: [],
+    repairBookingIds: [],
     sessionIds: [],
     activityLogIds: [],
     inventoryAdjustmentIds: [],
@@ -101,6 +115,7 @@ if (!testDatabaseUrl) {
       productIds: [],
       userIds: [userId],
       enquiryIds: [],
+      repairBookingIds: [],
       sessionIds: [],
       activityLogIds: [],
       inventoryAdjustmentIds: [],
@@ -144,6 +159,8 @@ if (!testDatabaseUrl) {
         prisma.websiteSetting.deleteMany({ where: { key: { in: settingKeys } } }),
       ]);
       await cleanupIntegrationTestFixtures(prisma, fixtureIds);
+      expect(await prisma.repairBooking.count({ where: { id: { in: fixtureIds.repairBookingIds } } })).toBe(0);
+      expect(await prisma.activityLog.count({ where: { entityId: { in: fixtureIds.repairBookingIds } } })).toBe(0);
     } finally {
       await prisma.$disconnect();
     }
@@ -1037,6 +1054,107 @@ if (!testDatabaseUrl) {
         where: { id: userId },
         select: { isActive: true },
       })).toEqual({ isActive: true });
+    });
+
+    it("persists repair bookings and applies authorized status transitions", async () => {
+      ownerRepairBookingNotificationMock.mockClear();
+      const publicCreate = await request(app).post("/repair-bookings").send({
+        customerName: `${fixturePrefix} Repair Customer`,
+        phoneNumber: "9876543210",
+        deviceBrand: "Samsung",
+        deviceModel: "Galaxy Test",
+        repairIssue: "Screen replacement",
+        issueDescription: "Controlled integration-test repair booking.",
+        customerAddress: "123 Integration Test Road, Pune",
+        preferredAppointmentDate: "2099-06-15",
+        preferredAppointmentTime: "10:30",
+      });
+      expect(publicCreate.status).toBe(201);
+      const bookingId = publicCreate.body.data.id as string;
+      fixtureIds.repairBookingIds.push(bookingId);
+      expect(publicCreate.body.data.bookingReference).toMatch(/^MB-RP-[A-F0-9]{16}$/);
+      expect(await prisma.repairBooking.findUnique({ where: { id: bookingId } })).not.toBeNull();
+      expect(ownerRepairBookingNotificationMock).toHaveBeenCalledOnce();
+      expect(ownerRepairBookingNotificationMock).toHaveBeenCalledWith(expect.objectContaining({
+        id: bookingId,
+        bookingReference: publicCreate.body.data.bookingReference,
+      }));
+
+      const secondCreate = await request(app).post("/repair-bookings").send({
+        customerName: `${fixturePrefix} Repair Customer Two`,
+        phoneNumber: "9876543210",
+        deviceBrand: "Apple",
+        deviceModel: "iPhone Integration",
+        repairIssue: "Battery replacement",
+        customerAddress: "456 Integration Test Road, Pune",
+        preferredAppointmentDate: "2099-06-15",
+        preferredAppointmentTime: "11:00",
+      });
+      expect(secondCreate.status).toBe(201);
+      fixtureIds.repairBookingIds.push(secondCreate.body.data.id as string);
+      expect(secondCreate.body.data.bookingReference).not.toBe(publicCreate.body.data.bookingReference);
+      expect(await prisma.repairBooking.count({
+        where: { bookingReference: { in: [publicCreate.body.data.bookingReference, secondCreate.body.data.bookingReference] } },
+      })).toBe(2);
+      expect(ownerRepairBookingNotificationMock).toHaveBeenCalledTimes(2);
+
+      const founder = await login(users.founder.email);
+      expect((await founder.get(`/admin/repair-bookings/${publicCreate.body.data.bookingReference}`)).status).toBe(200);
+      const statusUpdate = await founder
+        .patch(`/admin/repair-bookings/${publicCreate.body.data.bookingReference}/status`)
+        .send({ status: "CONFIRMED", expectedStatus: "PENDING", adminNotes: "Controlled integration note" });
+      expect(statusUpdate.status).toBe(200);
+      expect(statusUpdate.body.data.status).toBe("CONFIRMED");
+      expect((await prisma.repairBooking.findUniqueOrThrow({ where: { id: bookingId } })).adminNotes).toBe("Controlled integration note");
+      const statusAudit = await prisma.activityLog.findFirstOrThrow({
+        where: { entity: "REPAIR_BOOKING", entityId: bookingId, action: "UPDATE_STATUS" },
+      });
+      expect(statusAudit.userId).toBe(users.founder.id);
+      expect(statusAudit.createdAt).toBeInstanceOf(Date);
+      expect(statusAudit.metadata).toMatchObject({
+        previousStatus: "PENDING",
+        newStatus: "CONFIRMED",
+        administratorId: users.founder.id,
+        timestamp: statusAudit.createdAt.toISOString(),
+      });
+    });
+
+    it("allows only one concurrent Repair status update and audits the winner", async () => {
+      const created = await request(app).post("/repair-bookings").send({
+        customerName: `${fixturePrefix} Concurrent Repair Customer`,
+        phoneNumber: "9876543210",
+        deviceBrand: "Google",
+        deviceModel: "Pixel Integration",
+        repairIssue: "Charging issue",
+        customerAddress: "789 Integration Test Road, Pune",
+        preferredAppointmentDate: "2099-06-15",
+        preferredAppointmentTime: "12:00",
+      });
+      expect(created.status).toBe(201);
+      const bookingId = created.body.data.id as string;
+      fixtureIds.repairBookingIds.push(bookingId);
+
+      const founder = await login(users.founder.email);
+      const bookingUrl = `/admin/repair-bookings/${created.body.data.bookingReference}/status`;
+      const outcomes = await Promise.all([
+        founder.patch(bookingUrl).send({ status: "CONFIRMED", expectedStatus: "PENDING" }),
+        founder.patch(bookingUrl).send({ status: "CANCELLED", expectedStatus: "PENDING" }),
+      ]);
+
+      expect(outcomes.map(outcome => outcome.status).sort()).toEqual([200, 409]);
+      const persisted = await prisma.repairBooking.findUniqueOrThrow({ where: { id: bookingId } });
+      expect(["CONFIRMED", "CANCELLED"]).toContain(persisted.status);
+      const auditRecords = await prisma.activityLog.findMany({
+        where: { entity: "REPAIR_BOOKING", entityId: bookingId, action: "UPDATE_STATUS" },
+      });
+      expect(auditRecords).toHaveLength(1);
+      expect(auditRecords[0]?.userId).toBe(users.founder.id);
+      expect(auditRecords[0]?.metadata).toMatchObject({
+        previousStatus: "PENDING",
+        newStatus: persisted.status,
+        administratorId: users.founder.id,
+        timestamp: auditRecords[0]?.createdAt.toISOString(),
+      });
     });
 
     it("prevents disabling the last active Founder or Admin", async () => {

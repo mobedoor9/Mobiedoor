@@ -18,7 +18,8 @@ export const ENQUIRY_EXPORT_HEADERS = [
   "Admin notes",
 ] as const;
 
-export type EnquiryExportRow = Record<string, string | number>;
+export type TabularExportRow = Record<string, string | number>;
+export type EnquiryExportRow = TabularExportRow;
 
 function escapeXml(value: string | number) {
   return String(value)
@@ -46,18 +47,18 @@ function csvCell(value: string | number | undefined) {
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-export function createEnquiryCsv(rows: readonly EnquiryExportRow[]) {
+export function createTabularCsv(headers: readonly string[], rows: readonly TabularExportRow[]) {
   const data = [
-    ENQUIRY_EXPORT_HEADERS,
-    ...rows.map(row => ENQUIRY_EXPORT_HEADERS.map(header => row[header])),
+    headers,
+    ...rows.map(row => headers.map(header => row[header])),
   ];
   return `\ufeff${data.map(row => row.map(csvCell).join(",")).join("\r\n")}`;
 }
 
-export function createEnquiryXlsx(rows: readonly EnquiryExportRow[]) {
+export function createTabularXlsx(headers: readonly string[], rows: readonly TabularExportRow[], sheetName: string) {
   const data = [
-    ENQUIRY_EXPORT_HEADERS,
-    ...rows.map(row => ENQUIRY_EXPORT_HEADERS.map(header => row[header] ?? "")),
+    headers,
+    ...rows.map(row => headers.map(header => row[header] ?? "")),
   ];
   const sheetRows = data.map((row, rowIndex) => {
     const cells = row.map((value, columnIndex) => {
@@ -69,9 +70,17 @@ export function createEnquiryXlsx(rows: readonly EnquiryExportRow[]) {
   const files = {
     "[Content_Types].xml": strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'),
     "_rels/.rels": strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
-    "xl/workbook.xml": strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Enquiries" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+    "xl/workbook.xml": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${escapeXml(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`),
     "xl/_rels/workbook.xml.rels": strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'),
     "xl/worksheets/sheet1.xml": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData></worksheet>`),
   };
   return Buffer.from(zipSync(files));
+}
+
+export function createEnquiryCsv(rows: readonly EnquiryExportRow[]) {
+  return createTabularCsv(ENQUIRY_EXPORT_HEADERS, rows);
+}
+
+export function createEnquiryXlsx(rows: readonly EnquiryExportRow[]) {
+  return createTabularXlsx(ENQUIRY_EXPORT_HEADERS, rows, "Enquiries");
 }

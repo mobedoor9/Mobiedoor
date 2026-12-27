@@ -16,10 +16,38 @@ export type OwnerInquiryNotification = {
   adminDashboardUrl: string;
 };
 
-type OwnerInquiryNotifierOptions = {
+export type OwnerRepairBookingNotification = {
+  id: string;
+  bookingReference: string;
+  customerName: string;
+  phoneNumber: string;
+  deviceBrand: string;
+  deviceModel: string;
+  repairIssue: string;
+  issueDescription?: string | null;
+  preferredAppointmentDate: Date;
+  preferredAppointmentTime: string;
+  customerAddress: string;
+};
+
+type OwnerNotifierOptions = {
   apiKey?: string;
   from?: string;
   fetcher?: typeof fetch;
+};
+
+type SensitiveNotificationData = {
+  customerName: string;
+  phoneNumber: string;
+  email?: string;
+  privateValues: string[];
+};
+
+type OwnerEmailContent = {
+  idempotencyKey: string;
+  subject: string;
+  text: string;
+  html: string;
 };
 
 type ResendErrorDetails = {
@@ -35,8 +63,9 @@ export class ResendApiError extends Error {
   constructor(
     readonly httpStatus: number,
     readonly providerError: ResendErrorDetails,
+    notificationKind: "inquiry" | "repair booking" = "inquiry",
   ) {
-    super(`Resend rejected the owner inquiry notification with HTTP ${httpStatus}.`);
+    super(`Resend rejected the owner ${notificationKind} notification with HTTP ${httpStatus}.`);
     this.name = "ResendApiError";
   }
 }
@@ -49,22 +78,48 @@ function normalizedText(value: string) {
   return value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
-function containsSensitiveRequestData(value: string, inquiry: OwnerInquiryNotification, apiKey: string) {
+function inquirySensitiveData(inquiry: OwnerInquiryNotification): SensitiveNotificationData {
+  return {
+    customerName: inquiry.customerName,
+    phoneNumber: inquiry.phoneNumber,
+    email: inquiry.email,
+    privateValues: [inquiry.description],
+  };
+}
+
+function repairBookingSensitiveData(booking: OwnerRepairBookingNotification): SensitiveNotificationData {
+  return {
+    customerName: booking.customerName,
+    phoneNumber: booking.phoneNumber,
+    privateValues: [
+      booking.bookingReference,
+      booking.deviceBrand,
+      booking.deviceModel,
+      booking.repairIssue,
+      booking.issueDescription ?? "",
+      booking.preferredAppointmentDate.toISOString().slice(0, 10),
+      booking.preferredAppointmentTime,
+      booking.customerAddress,
+    ],
+  };
+}
+
+function containsSensitiveRequestData(value: string, privateData: SensitiveNotificationData, apiKey: string) {
   const normalizedValue = normalizedText(value);
   const valueWords: string[] = value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const privateValues = [inquiry.customerName, inquiry.email ?? "", inquiry.description, apiKey];
+  const privateValues = [privateData.customerName, privateData.email ?? "", ...privateData.privateValues, apiKey];
   if (privateValues.some(privateValue => {
     const normalizedPrivateValue = normalizedText(privateValue);
     return normalizedPrivateValue.length > 0 && normalizedValue.includes(normalizedPrivateValue);
   })) return true;
 
-  const nameParts: string[] = inquiry.customerName.match(/[\p{L}\p{N}]+/gu) ?? [];
-  const emailParts: string[] = (inquiry.email ?? "").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const descriptionParts: string[] = inquiry.description.match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+  const nameParts: string[] = privateData.customerName.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const emailParts: string[] = (privateData.email ?? "").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const descriptionParts = privateData.privateValues.join(" ").match(/[\p{L}\p{N}]{3,}/gu) ?? [];
   const privateParts = [...nameParts, ...emailParts, ...descriptionParts].map(normalizedText);
   if (privateParts.some(part => valueWords.includes(part))) return true;
 
-  const phoneDigits = inquiry.phoneNumber.normalize("NFKC").replace(/\D/g, "");
+  const phoneDigits = privateData.phoneNumber.normalize("NFKC").replace(/\D/g, "");
   const valueDigits = value.normalize("NFKC").replace(/\D/g, "");
   const phoneParts = Array.from({ length: Math.max(phoneDigits.length - 3, 0) }, (_, index) =>
     phoneDigits.slice(index, index + 4));
@@ -72,16 +127,16 @@ function containsSensitiveRequestData(value: string, inquiry: OwnerInquiryNotifi
     || phoneParts.some(part => valueDigits.includes(part));
 }
 
-function safeErrorIdentifier(value: unknown, inquiry: OwnerInquiryNotification, apiKey: string): string | undefined {
+function safeErrorIdentifier(value: unknown, privateData: SensitiveNotificationData, apiKey: string): string | undefined {
   const candidate = typeof value === "string" ? value.trim() : "";
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(candidate) || containsSensitiveRequestData(candidate, inquiry, apiKey)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(candidate) || containsSensitiveRequestData(candidate, privateData, apiKey)) {
     return undefined;
   }
   return candidate;
 }
 
-function safeErrorMessage(value: unknown, inquiry: OwnerInquiryNotification, apiKey: string): string {
-  if (typeof value !== "string" || containsSensitiveRequestData(value, inquiry, apiKey)) {
+function safeErrorMessage(value: unknown, privateData: SensitiveNotificationData, apiKey: string): string {
+  if (typeof value !== "string" || containsSensitiveRequestData(value, privateData, apiKey)) {
     return SAFE_ERROR_MESSAGE_FALLBACK;
   }
 
@@ -99,7 +154,11 @@ function safeErrorMessage(value: unknown, inquiry: OwnerInquiryNotification, api
   return message || SAFE_ERROR_MESSAGE_FALLBACK;
 }
 
-function extractResendErrorDetails(responseBody: string, inquiry: OwnerInquiryNotification, apiKey: string): ResendErrorDetails {
+function extractResendErrorDetails(
+  responseBody: string,
+  privateData: SensitiveNotificationData,
+  apiKey: string,
+): ResendErrorDetails {
   let payload: unknown;
   try {
     if (responseBody.trim()) payload = JSON.parse(responseBody);
@@ -110,9 +169,9 @@ function extractResendErrorDetails(responseBody: string, inquiry: OwnerInquiryNo
   const root = isRecord(payload) ? payload : undefined;
   const providerError = root && isRecord(root.error) ? root.error : root;
   return {
-    code: safeErrorIdentifier(providerError?.code ?? root?.code, inquiry, apiKey),
-    name: safeErrorIdentifier(providerError?.name ?? root?.name, inquiry, apiKey),
-    message: safeErrorMessage(providerError?.message ?? root?.message, inquiry, apiKey),
+    code: safeErrorIdentifier(providerError?.code ?? root?.code, privateData, apiKey),
+    name: safeErrorIdentifier(providerError?.name ?? root?.name, privateData, apiKey),
+    message: safeErrorMessage(providerError?.message ?? root?.message, privateData, apiKey),
   };
 }
 
@@ -126,16 +185,7 @@ function escapeHtml(value: string) {
   })[character] ?? character);
 }
 
-function formatEmailBody(inquiry: OwnerInquiryNotification) {
-  const fields: Array<[string, string]> = [
-    ["Customer name", inquiry.customerName],
-    ["Phone number", inquiry.phoneNumber],
-    ["Email address", inquiry.email || "Not provided"],
-    ["Inquiry category", inquiry.category],
-    ["Complete customer description", inquiry.description],
-    ["Submission date and time", inquiry.submittedAt.toISOString()],
-    ["Admin dashboard", inquiry.adminDashboardUrl],
-  ];
+function formatEmailBody(fields: Array<[string, string]>) {
   const text = fields.map(([label, value]) => `${label}:\n${value}`).join("\n\n");
   const html = fields
     .map(([label, value]) => `<p><strong>${escapeHtml(label)}:</strong><br>${escapeHtml(value).replace(/\n/g, "<br>")}</p>`)
@@ -143,56 +193,116 @@ function formatEmailBody(inquiry: OwnerInquiryNotification) {
   return { text, html };
 }
 
-export function createOwnerInquiryNotifier(options: OwnerInquiryNotifierOptions) {
+function formatInquiryEmailBody(inquiry: OwnerInquiryNotification) {
+  return formatEmailBody([
+    ["Customer name", inquiry.customerName],
+    ["Phone number", inquiry.phoneNumber],
+    ["Email address", inquiry.email || "Not provided"],
+    ["Inquiry category", inquiry.category],
+    ["Complete customer description", inquiry.description],
+    ["Submission date and time", inquiry.submittedAt.toISOString()],
+    ["Admin dashboard", inquiry.adminDashboardUrl],
+  ]);
+}
+
+function formatRepairBookingEmailBody(booking: OwnerRepairBookingNotification) {
+  return formatEmailBody([
+    ["Booking reference", booking.bookingReference],
+    ["Customer name", booking.customerName],
+    ["Customer mobile", booking.phoneNumber],
+    ["Device", `${booking.deviceBrand} ${booking.deviceModel}`],
+    ["Repair issue", booking.repairIssue],
+    ...(booking.issueDescription ? [["Additional issue details", booking.issueDescription] as [string, string]] : []),
+    ["Preferred appointment", `${booking.preferredAppointmentDate.toISOString().slice(0, 10)} ${booking.preferredAppointmentTime}`],
+    ["Service address", booking.customerAddress],
+  ]);
+}
+
+async function sendOwnerEmail(
+  options: OwnerNotifierOptions,
+  content: OwnerEmailContent,
+  privateData: SensitiveNotificationData,
+  notificationKind: "inquiry" | "repair booking",
+) {
+  if (!options.apiKey || !options.from) {
+    throw new Error("RESEND_API_KEY and INQUIRY_NOTIFICATION_FROM must be configured to send owner notifications.");
+  }
+
   const fetcher = options.fetcher ?? globalThis.fetch;
-  return async (inquiry: OwnerInquiryNotification): Promise<string> => {
-    if (!options.apiKey || !options.from) {
-      throw new Error("RESEND_API_KEY and INQUIRY_NOTIFICATION_FROM must be configured to send owner inquiry notifications.");
-    }
+  const response = await fetcher(RESEND_EMAILS_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${options.apiKey}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": content.idempotencyKey,
+    },
+    body: JSON.stringify({
+      from: options.from,
+      to: [OWNER_EMAIL],
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
 
-    const { text, html } = formatEmailBody(inquiry);
-    const response = await fetcher(RESEND_EMAILS_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": `customer-inquiry/${inquiry.id}`,
-      },
-      body: JSON.stringify({
-        from: options.from,
-        to: [OWNER_EMAIL],
-        subject: `New Mobedoor Customer Inquiry — ${inquiry.category}`,
-        text,
-        html,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-
-    if (!response.ok) {
-      let responseBody = "";
-      try {
-        responseBody = await response.text();
-      } catch {
-        responseBody = "";
-      }
-      throw new ResendApiError(response.status, extractResendErrorDetails(responseBody, inquiry, options.apiKey));
-    }
-
-    let result: unknown;
+  if (!response.ok) {
+    let responseBody = "";
     try {
-      result = await response.json();
+      responseBody = await response.text();
     } catch {
-      throw new Error("Resend returned an invalid response for the owner inquiry notification.");
+      responseBody = "";
     }
+    throw new ResendApiError(
+      response.status,
+      extractResendErrorDetails(responseBody, privateData, options.apiKey),
+      notificationKind,
+    );
+  }
 
-    if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string" || !result.id) {
-      throw new Error("Resend did not confirm an email ID for the owner inquiry notification.");
-    }
-    return result.id;
+  let result: unknown;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`Resend returned an invalid response for the owner ${notificationKind} notification.`);
+  }
+
+  if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string" || !result.id) {
+    throw new Error(`Resend did not confirm an email ID for the owner ${notificationKind} notification.`);
+  }
+  return result.id;
+}
+
+export function createOwnerInquiryNotifier(options: OwnerNotifierOptions) {
+  return async (inquiry: OwnerInquiryNotification): Promise<string> => {
+    const { text, html } = formatInquiryEmailBody(inquiry);
+    return sendOwnerEmail(options, {
+      idempotencyKey: `customer-inquiry/${inquiry.id}`,
+      subject: `New Mobedoor Customer Inquiry — ${inquiry.category}`,
+      text,
+      html,
+    }, inquirySensitiveData(inquiry), "inquiry");
+  };
+}
+
+export function createOwnerRepairBookingNotifier(options: OwnerNotifierOptions) {
+  return async (booking: OwnerRepairBookingNotification): Promise<string> => {
+    const { text, html } = formatRepairBookingEmailBody(booking);
+    return sendOwnerEmail(options, {
+      idempotencyKey: `repair-booking/${booking.id}`,
+      subject: `New Mobedoor Repair Booking — ${booking.bookingReference}`,
+      text,
+      html,
+    }, repairBookingSensitiveData(booking), "repair booking");
   };
 }
 
 export const sendOwnerInquiryNotification = createOwnerInquiryNotifier({
+  apiKey: config.resendApiKey,
+  from: config.inquiryNotificationFrom,
+});
+
+export const sendOwnerRepairBookingNotification = createOwnerRepairBookingNotifier({
   apiKey: config.resendApiKey,
   from: config.inquiryNotificationFrom,
 });

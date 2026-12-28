@@ -29,6 +29,7 @@ if (!testDatabaseUrl) {
     productIds: [],
     userIds: [],
     enquiryIds: [],
+    repairBookingIds: [],
     sessionIds: [],
     activityLogIds: [],
     inventoryAdjustmentIds: [],

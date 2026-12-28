@@ -399,8 +399,10 @@ describe("public API security and contracts", () => {
   });
 
   it("returns a published-product collection envelope", async () => {
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], 0] as never);
     const response = await request(app).get("/products?limit=1");
     expect(response.status).toBe(200);
+    transaction.mockRestore();
     expect(response.body).toMatchObject({ data: expect.any(Array), meta: expect.objectContaining({ page: 1, limit: 1 }) });
     expect(response.headers["cache-control"]).toBe("public, max-age=30, s-maxage=60, stale-while-revalidate=300");
   });
@@ -439,8 +441,10 @@ describe("public API security and contracts", () => {
   });
 
   it("returns categories as an array envelope", async () => {
+    const transaction = vi.spyOn(prisma, "$transaction").mockResolvedValueOnce([[], []] as never);
     const response = await request(app).get("/categories");
     expect(response.status).toBe(200);
+    transaction.mockRestore();
     expect(response.body.data).toEqual(expect.any(Array));
   });
 

@@ -36,6 +36,8 @@ import { AuthStatusUnavailable } from "./auth-status";
 import SellMobilePage from "./features/sell-mobile/SellMobilePage";
 import AdminSellMobilePage from "./features/sell-mobile/AdminSellMobilePage";
 import { SELL_MOBILE_ADMIN_ROUTE, SELL_MOBILE_ROUTE } from "./features/sell-mobile/routes";
+import { RepairBookingPage } from "./repair-booking";
+import { RepairBookingsPanel } from "./repair-admin";
 import {
   catalogueRetryCount,
   catalogueRetryDelay,
@@ -329,7 +331,7 @@ function MobileFloatingNavigation() {
     { label: "Home", to: "/", icon: HomeIcon, end: true },
     { label: "Buy", to: "/devices", icon: ShoppingBag },
     { label: "Sell", to: "/sell-mobile", icon: Smartphone },
-    { label: "Repair", to: "/services", icon: Wrench },
+    { label: "Repair", to: "/repair-booking", icon: Wrench },
     { label: "Profile", to: "/account", icon: UserRound },
   ];
   return (
@@ -1204,7 +1206,7 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
     setDeleteNotice(null);
     setDeleteTarget({ path, label });
   };
-  const tabs = [["enquiries", "Contact"], ["tradeins", "Trade-in"], ["partnerships", "Partnerships"], ["inventory", "Inventory"], ["history", "Inventory history"], ["activity", "Activity"], ["categories", "Categories"], ...(canManage ? [["staff", "Staff"], ["settings", "Content"]] : [])];
+  const tabs = [["enquiries", "Contact"], ...(canManage ? [["repair", "Repair"]] : []), ["tradeins", "Trade-in"], ["partnerships", "Partnerships"], ["inventory", "Inventory"], ["history", "Inventory history"], ["activity", "Activity"], ["categories", "Categories"], ...(canManage ? [["staff", "Staff"], ["settings", "Content"]] : [])];
   return <section className="admin-panel operations-panel">
     <DeleteNotice notice={deleteNotice} />
     <div className="admin-tabs">{tabs.map(([key, label]) => <button type="button" className={tab === key ? "active" : ""} onClick={() => { setTab(key); setPage(1); }} key={key}>{label}</button>)}</div>
@@ -1223,6 +1225,7 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
       }) : <div className="admin-empty">No requests match this view.</div>}</div>
       <div className="pagination"><button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button><span>Server page {page}</span><button type="button" disabled={!list.data || list.data.length < 8} onClick={() => setPage(page + 1)}>Next</button></div>
     </>}
+    {tab === "repair" && canManage && <RepairBookingsPanel />}
     {tab === "inventory" && <InventoryPanel products={inventory.data ?? []} adjust={adjust.mutate} canManage={canManage} onDelete={product => requestDelete(`/admin/products/${product.id}`, product.name)} />}
     {tab === "history" && <InventoryHistoryPanel history={history.data ?? []} canManage={canManage} onDelete={item => requestDelete(`/admin/inventory/history/${item.id}`, `inventory adjustment for ${item.product.name}`)} />}
     {tab === "activity" && <><div className="operations-toolbar"><input value={activityAction} onChange={event => setActivityAction(event.target.value)} placeholder="Action" /><input value={activityUser} onChange={event => setActivityUser(event.target.value)} placeholder="User ID" /><label>From <input type="date" value={activityFrom} onChange={event => setActivityFrom(event.target.value)} /></label><label>To <input type="date" value={activityTo} onChange={event => setActivityTo(event.target.value)} /></label></div><div className="admin-table">{(activity.data ?? []).map(item => <div className="admin-table-row activity-row" key={item.id}><span><strong>{item.action}</strong><small>{item.entity}</small></span><span>{item.user.name} · {item.user.role}</span><span>{new Date(item.createdAt).toLocaleString("en-IN")}</span>{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${item.action} activity record`} title="Delete activity record" onClick={() => requestDelete(`/admin/activity/${item.id}`, `${item.action} activity record`)}><Trash2 size={16} /></button>}</div>)}</div></>}
@@ -1379,7 +1382,7 @@ function ImageUpload({ initialUrl, onUploaded, onRemoved }: { initialUrl?: strin
   </div>;
 }
 
-function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
+function App() { return <Routes><Route path="/login" element={<Login />} /><Route path="/admin/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/setup" element={<InitialSetup />} /><Route path="/account" element={<Account />} /><Route path="/admin/products/new" element={<AdminProductForm />} /><Route path="/admin/products/:productId/edit" element={<AdminProductEdit />} /><Route path={SELL_MOBILE_ADMIN_ROUTE} element={<AdminSellMobilePage />} /><Route path="/admin/*" element={<AdminDashboard />} /><Route path="/staff/*" element={<AdminDashboard />} /><Route path="*" element={<Layout><Routes><Route path="/" element={<Home />} /><Route path="/about" element={<About />} /><Route path="/services" element={<Services />} /><Route path="/products" element={<Products />} /><Route path="/devices" element={<Products />} /><Route path="/products/:slug" element={<ProductDetails />} /><Route path="/trade-in" element={<FormPage type="trade" />} /><Route path="/repair-booking" element={<RepairBookingPage />} /><Route path="/partnership" element={<FormPage type="partner" />} /><Route path="/contact" element={<Contact />} /><Route path="/how-it-works" element={<HowItWorks />} /><Route path={SELL_MOBILE_ROUTE} element={<SellMobilePage />} /><Route path="*" element={<Home />} /></Routes></Layout>} /></Routes>; }
 
 function AdminProductEdit() { const { productId } = useParams(); return <AdminProductForm productId={productId} />; }
 

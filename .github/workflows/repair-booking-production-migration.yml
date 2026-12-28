@@ -1,16 +1,24 @@
-```yaml
-name: Repair Booking Production Migration
+name: Repair Booking production migration
 
 on:
   workflow_dispatch:
     inputs:
-      confirm_production_migration:
-        description: "Confirm execution against production TiDB"
+      confirm:
+        description: "Select YES only to authorize the Repair Booking migration on production mobiedoor."
         required: true
         type: choice
         options:
-          - "NO"
-          - "YES"
+          - NO
+          - YES
+        default: NO
+      backup_verified:
+        description: "Select YES only after confirming a current, restorable TiDB backup and accepting Starter restore-to-new-instance recovery."
+        required: true
+        type: choice
+        options:
+          - NO
+          - YES
+        default: NO
 
 permissions:
   contents: read
@@ -21,25 +29,274 @@ concurrency:
 
 jobs:
   migrate:
-    if: github.ref == 'refs/heads/main' && inputs.confirm_production_migration == 'YES'
+    if: >-
+      github.repository == 'mobedoor9/Mobiedoor' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.confirm == 'YES' &&
+      inputs.backup_verified == 'YES'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 30
     steps:
-      - name: Checkout production main
+      - name: Check out main
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "20"
           cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies
+      - name: Install locked dependencies
         run: npm ci
 
-      - name: Check pending migrations
-        run: npm run db:deploy --workspace @mobiedoor/backend -- --help
+      - name: Generate backend Prisma client
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-```
+        run: npm run db:generate --workspace @mobiedoor/backend -- --schema prisma/schema.prisma
+
+      - name: Verify target and exact pending migration
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readdirSync, existsSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { PrismaClient } from '@prisma/client';
+
+          const expected = '20261225113858_repair_booking_foundation';
+          const schemaPath = 'apps/backend/prisma/schema.prisma';
+          const migrationsPath = 'apps/backend/prisma/migrations';
+
+          class GateError extends Error {}
+
+          if (!process.env.DATABASE_URL) {
+            throw new GateError('The required DATABASE_URL Actions secret is unavailable.');
+          }
+          if (!existsSync(schemaPath) || !existsSync(join(migrationsPath, expected, 'migration.sql'))) {
+            throw new GateError('The expected backend schema or Repair Booking migration is missing.');
+          }
+
+          const prisma = new PrismaClient();
+          try {
+            const [identity] = await prisma.$queryRaw`
+              SELECT DATABASE() AS database_name, VERSION() AS server_version
+            `;
+            if (identity?.database_name !== 'mobiedoor' ||
+                !String(identity?.server_version ?? '').toLowerCase().includes('tidb')) {
+              throw new GateError('Database identity check failed; expected TiDB database mobiedoor.');
+            }
+
+            const migrations = readdirSync(migrationsPath, { withFileTypes: true })
+              .filter(entry => entry.isDirectory())
+              .map(entry => entry.name)
+              .sort();
+            if (!migrations.includes(expected)) {
+              throw new GateError('The expected Repair Booking migration is not in the backend migration directory.');
+            }
+
+            const rows = await prisma.$queryRaw`
+              SELECT
+            migration_name,
+            finished_at,
+            rolled_back_at,
+            applied_steps_count
+            FROM _prisma_migrations
+            `;
+            const unfinished = rows
+              .filter(row => row.finished_at === null && row.rolled_back_at === null)
+              .map(row => row.migration_name);
+            if (unfinished.length > 0) {
+              throw new GateError(`Unfinished migration records exist: ${unfinished.join(', ')}.`);
+            }
+
+            const sourceNames = new Set(migrations);
+            const databaseOnly = [...new Set(rows
+              .map(row => row.migration_name)
+              .filter(name => !sourceNames.has(name)))];
+            if (databaseOnly.length > 0) {
+              throw new GateError(`Production migration history contains names absent from this source: ${databaseOnly.join(', ')}.`);
+            }
+
+            const successful = rows.filter(row =>
+          row.finished_at !== null &&
+          row.rolled_back_at === null &&
+          Number(row.applied_steps_count) > 0
+          );
+            const successCounts = new Map();
+            for (const row of successful) {
+              successCounts.set(row.migration_name, (successCounts.get(row.migration_name) ?? 0) + 1);
+            }
+            const duplicateSuccesses = [...successCounts]
+              .filter(([, count]) => count !== 1)
+              .map(([name]) => name);
+            if (duplicateSuccesses.length > 0) {
+              throw new GateError(`Multiple successful migration records exist for: ${duplicateSuccesses.join(', ')}.`);
+            }
+
+            const targetHistory = rows.filter(row => row.migration_name === expected);
+            if (targetHistory.length > 0) {
+              throw new GateError('The target migration already has production history; stop for operator review.');
+            }
+
+            const applied = new Set(successful.map(row => row.migration_name));
+            const pending = migrations.filter(name => !applied.has(name));
+            if (pending.length !== 1 || pending[0] !== expected) {
+              throw new GateError(`Unexpected pending migration set: ${pending.length ? pending.join(', ') : '(none)'}. No migration will be applied.`);
+            }
+
+            console.log('Preflight passed: target is TiDB database mobiedoor and the only pending migration is the approved Repair Booking migration.');
+          } catch (error) {
+            if (error instanceof GateError) {
+              console.error(error.message);
+            } else {
+              console.error(`Preflight database/schema check failed (${error?.code ?? 'unknown'}). No migration was attempted.`);
+            }
+            process.exitCode = 1;
+          } finally {
+            await prisma.$disconnect();
+          }
+          NODE
+
+      - name: Deploy the approved Prisma migration
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run db:deploy --workspace @mobiedoor/backend
+
+      - name: Verify migration, table, indexes, and foreign keys
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { PrismaClient } from '@prisma/client';
+
+          const migrationName = '20261225113858_repair_booking_foundation';
+          const migrationFile = `apps/backend/prisma/migrations/${migrationName}/migration.sql`;
+
+          class VerificationError extends Error {}
+          if (!process.env.DATABASE_URL) {
+            throw new VerificationError('The required DATABASE_URL Actions secret is unavailable.');
+          }
+
+          const prisma = new PrismaClient();
+          try {
+            const [identity] = await prisma.$queryRaw`
+              SELECT DATABASE() AS database_name, VERSION() AS server_version
+            `;
+            if (identity?.database_name !== 'mobiedoor' ||
+                !String(identity?.server_version ?? '').toLowerCase().includes('tidb')) {
+              throw new VerificationError('Post-migration database identity check failed.');
+            }
+
+            const migrationRows = await prisma.$queryRaw`
+              SELECT checksum, finished_at, rolled_back_at, applied_steps_count
+              FROM _prisma_migrations
+              WHERE migration_name = ${migrationName}
+            `;
+            const expectedChecksum = createHash('sha256').update(readFileSync(migrationFile)).digest('hex');
+            if (migrationRows.length !== 1 ||
+                migrationRows[0].finished_at === null ||
+                migrationRows[0].rolled_back_at !== null ||
+                Number(migrationRows[0].applied_steps_count) !== 1 ||
+                migrationRows[0].checksum !== expectedChecksum) {
+              throw new VerificationError('The Repair Booking migration ledger record is missing, incomplete, or has an unexpected checksum.');
+            }
+
+            const tables = await prisma.$queryRaw`
+              SELECT table_name
+              FROM information_schema.tables
+              WHERE table_schema = DATABASE()
+                AND table_name = 'repair_bookings'
+                AND table_type = 'BASE TABLE'
+            `;
+            if (tables.length !== 1) {
+              throw new VerificationError('The repair_bookings base table is missing.');
+            }
+
+            const indexRows = await prisma.$queryRaw`
+              SELECT index_name, seq_in_index, column_name, non_unique
+              FROM information_schema.statistics
+              WHERE table_schema = DATABASE() AND table_name = 'repair_bookings'
+              ORDER BY index_name, seq_in_index
+            `;
+            const expectedIndexes = new Map([
+              ['PRIMARY', ['id', true]],
+              ['repair_bookings_booking_reference_key', ['booking_reference', true]],
+              ['repair_bookings_status_created_at_idx', ['status,created_at', false]],
+              ['repair_bookings_customer_user_id_created_at_idx', ['customer_user_id,created_at', false]],
+              ['repair_bookings_assignee_id_status_created_at_idx', ['assignee_id,status,created_at', false]],
+              ['repair_bookings_phone_number_idx', ['phone_number', false]],
+              ['repair_bookings_preferred_appointment_date_status_idx', ['preferred_appointment_date,status', false]],
+            ]);
+            const actualIndexes = new Map();
+            for (const row of indexRows) {
+              const entry = actualIndexes.get(row.index_name) ?? { columns: [], unique: Number(row.non_unique) === 0 };
+              entry.columns[Number(row.seq_in_index) - 1] = row.column_name;
+              actualIndexes.set(row.index_name, entry);
+            }
+            if (actualIndexes.size !== expectedIndexes.size) {
+              throw new VerificationError('The repair_bookings index set does not match the migration.');
+            }
+            for (const [name, [columns, unique]] of expectedIndexes) {
+              const actual = actualIndexes.get(name);
+              if (!actual ||
+                  actual.columns.join(',') !== columns ||
+                  actual.unique !== unique) {
+                throw new VerificationError(`Index verification failed for ${name}.`);
+              }
+            }
+
+            const foreignKeys = await prisma.$queryRaw`
+              SELECT
+                k.constraint_name,
+                k.column_name,
+                k.referenced_table_name,
+                k.referenced_column_name,
+                r.delete_rule,
+                r.update_rule
+              FROM information_schema.key_column_usage AS k
+              JOIN information_schema.referential_constraints AS r
+                ON r.constraint_schema = k.constraint_schema
+               AND r.table_name = k.table_name
+               AND r.constraint_name = k.constraint_name
+              WHERE k.table_schema = DATABASE()
+                AND k.table_name = 'repair_bookings'
+                AND k.referenced_table_name IS NOT NULL
+            `;
+            const expectedForeignKeys = new Map([
+              ['repair_bookings_customer_user_id_fkey', ['customer_user_id', 'users', 'id', 'restrict', 'cascade']],
+              ['repair_bookings_assignee_id_fkey', ['assignee_id', 'users', 'id', 'restrict', 'cascade']],
+            ]);
+            if (foreignKeys.length !== expectedForeignKeys.size) {
+              throw new VerificationError('The repair_bookings foreign-key count does not match the migration.');
+            }
+            for (const row of foreignKeys) {
+              const expected = expectedForeignKeys.get(row.constraint_name);
+              const actual = [
+                row.column_name,
+                row.referenced_table_name,
+                row.referenced_column_name,
+                String(row.delete_rule).toLowerCase(),
+                String(row.update_rule).toLowerCase(),
+              ];
+              if (!expected || actual.some((value, index) => value !== expected[index])) {
+                throw new VerificationError(`Foreign-key verification failed for ${row.constraint_name}.`);
+              }
+            }
+
+            console.log('Verification passed: migration ledger, repair_bookings table, all expected indexes, and both foreign keys match the migration.');
+          } catch (error) {
+            if (error instanceof VerificationError) {
+              console.error(error.message);
+            } else {
+              console.error(`Post-migration verification failed (${error?.code ?? 'unknown'}).`);
+            }
+            process.exitCode = 1;
+          } finally {
+            await prisma.$disconnect();
+          }
+          NODE

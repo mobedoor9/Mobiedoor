@@ -377,7 +377,7 @@ app.post("/auth/login", loginRequestLimiter, async (request, response, next) => 
         passwordHash: string;
         isActive: boolean;
       }>>`
-        SELECT id, name, email, role, password_hash AS passwordHash, is_active AS isActive
+        SELECT id, name, email, role, password_hash AS "passwordHash", is_active AS "isActive"
         FROM users
         WHERE id = ${user.id}
         FOR UPDATE

@@ -59,12 +59,13 @@ function mockLoginTransaction(user: {
   isActive: boolean;
 }) {
   const createSession = vi.fn().mockResolvedValue({ id: "session-1" });
+  const queryRaw = vi.fn().mockResolvedValue([user]);
   const transaction = {
-    $queryRaw: vi.fn().mockResolvedValue([user]),
+    $queryRaw: queryRaw,
     session: { create: createSession },
   } as unknown as Prisma.TransactionClient;
   const transactionSpy = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction));
-  return { createSession, transactionSpy };
+  return { createSession, queryRaw, transactionSpy };
 }
 
 function expectRetryAfterWithinWindow(response: request.Response, windowMs: number, windowStartedAt: number) {
@@ -651,7 +652,7 @@ describe("public API security and contracts", () => {
       updatedAt: new Date(),
     };
     const lookup = vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce(legacyUser as never);
-    const { createSession, transactionSpy } = mockLoginTransaction(legacyUser);
+    const { createSession, queryRaw, transactionSpy } = mockLoginTransaction(legacyUser);
 
     try {
       const response = await request(app).post("/auth/login").send({
@@ -665,6 +666,8 @@ describe("public API security and contracts", () => {
         email: legacyUser.email,
         role: "CUSTOMER",
       });
+      expect(queryRaw.mock.calls[0]?.[0].join(" ")).toContain('password_hash AS "passwordHash"');
+      expect(queryRaw.mock.calls[0]?.[0].join(" ")).toContain('is_active AS "isActive"');
       expect(lookup).toHaveBeenCalledWith({ where: { email: "customer@example.test" } });
       expect(createSession).toHaveBeenCalledOnce();
     } finally {

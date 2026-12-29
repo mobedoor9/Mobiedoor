@@ -58,9 +58,9 @@ describe("catalogue loading, error, and empty states", () => {
   });
 
   it("shows an unobtrusive cached-catalogue status", () => {
-    const markup = renderToStaticMarkup(<CatalogueCacheStatus createdAt={Date.now()} onRetry={() => {}} />);
+    const markup = renderToStaticMarkup(<CatalogueCacheStatus updatedAt={Date.now()} onRetry={() => {}} />);
     expect(markup).toContain('role="status"');
-    expect(markup).toContain("Cached catalogue");
+    expect(markup).toContain("Showing cached catalogue");
     expect(markup).toContain("Retry now");
   });
 });

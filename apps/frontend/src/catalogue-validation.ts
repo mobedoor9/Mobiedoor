@@ -96,7 +96,7 @@ export function catalogueRetryCount(
 }
 
 export function catalogueRetryDelay(attempt: number, retryAfterSeconds?: number) {
-  if (retryAfterSeconds !== undefined) return Math.min(retryAfterSeconds * 1000, 30_000);
+  if (retryAfterSeconds !== undefined) return Math.min(Math.max(0, retryAfterSeconds * 1000), 2_147_483_647);
   const exponential = Math.min(750 * 2 ** attempt, 3_000);
   return exponential + Math.floor(Math.random() * 250);
 }

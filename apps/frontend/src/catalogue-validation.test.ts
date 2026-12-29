@@ -168,10 +168,11 @@ describe("catalogue response validation", () => {
     expect(catalogueRetryDelay(0, 12)).toBe(12000);
   });
 
-  it("bounds Retry-After and adds jitter to ordinary backoff", () => {
+  it("preserves Retry-After beyond default backoff and bounds it to the platform timer limit", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     try {
-      expect(catalogueRetryDelay(0, 120)).toBe(30000);
+      expect(catalogueRetryDelay(0, 120)).toBe(120000);
+      expect(catalogueRetryDelay(0, 3_000_000)).toBe(2_147_483_647);
       expect(catalogueRetryDelay(0)).toBe(750);
     } finally {
       vi.restoreAllMocks();

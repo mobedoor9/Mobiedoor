@@ -1098,9 +1098,12 @@ async function enquiryList(request: express.Request, response: express.Response,
       page: z.coerce.number().int().min(1).default(1),
       limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(8),
     }).parse(request.query);
+    const contactSort = type === "contact"
+      ? z.enum(["newest", "oldest"]).default("newest").parse(request.query.sort)
+      : "newest";
     const skip = (query.page - 1) * query.limit;
     const rows = type === "contact"
-      ? await prisma.contactEnquiry.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ name: { contains: query.search } }, { email: { contains: query.search } }, { message: { contains: query.search } }] } : {}) }, orderBy: { createdAt: "desc" }, skip, take: query.limit })
+      ? await prisma.contactEnquiry.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ name: { contains: query.search } }, { email: { contains: query.search } }, { message: { contains: query.search } }] } : {}) }, orderBy: [{ createdAt: contactSort === "oldest" ? "asc" : "desc" }, { id: "asc" }], skip, take: query.limit })
       : type === "trade"
         ? await prisma.tradeInEnquiry.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ customerName: { contains: query.search } }, { email: { contains: query.search } }, { deviceModel: { contains: query.search } }] } : {}) }, orderBy: { createdAt: "desc" }, skip, take: query.limit })
         : await prisma.partnershipEnquiry.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.search ? { OR: [{ companyName: { contains: query.search } }, { contactName: { contains: query.search } }, { email: { contains: query.search } }, { message: { contains: query.search } }] } : {}) }, orderBy: { createdAt: "desc" }, skip, take: query.limit });
@@ -1118,6 +1121,7 @@ app.get("/admin/partnerships", requireAuth, requireRoles(...adminRoles, UserRole
 app.patch("/admin/enquiries/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "contact"));
 app.patch("/admin/trade-ins/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "trade"));
 app.patch("/admin/partnerships/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "partnership"));
+app.delete("/admin/enquiries/bulk", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => deleteContactEnquiries(request, response, next));
 app.delete("/admin/enquiries/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => deleteEnquiry(request, response, next, "contact"));
 app.delete("/admin/trade-ins/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => deleteEnquiry(request, response, next, "trade"));
 app.delete("/admin/partnerships/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => deleteEnquiry(request, response, next, "partnership"));
@@ -1144,7 +1148,77 @@ async function deleteEnquiry(request: express.Request, response: express.Respons
       });
     });
     response.status(204).send();
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (type === "contact") {
+      handleContactEnquiryDeletionError(error, response, next);
+      return;
+    }
+    next(error);
+  }
+}
+
+class StaleContactEnquirySelectionError extends Error {}
+
+function handleContactEnquiryDeletionError(
+  error: unknown,
+  response: express.Response,
+  next: express.NextFunction,
+) {
+  if (error instanceof StaleContactEnquirySelectionError) {
+    response.status(409).json({
+      error: {
+        code: "CONTACT_ENQUIRIES_CHANGED",
+        message: "Some selected enquiries have changed. Refresh the list; no enquiries were deleted.",
+      },
+    });
+    return;
+  }
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+    response.status(404).json({
+      error: { code: "CONTACT_ENQUIRY_NOT_FOUND", message: "This enquiry is no longer available. Refresh the list and try again." },
+    });
+    return;
+  }
+  const unavailableCode = getDatabaseUnavailableCode(error);
+  if (unavailableCode) {
+    logger.error("Contact enquiry deletion unavailable", undefined, safeDatabaseErrorFields(error));
+    response.status(503).json({
+      error: { code: unavailableCode, message: "Contact enquiries are temporarily unavailable. Please try again." },
+    });
+    return;
+  }
+  next(error);
+}
+
+async function deleteContactEnquiries(request: express.Request, response: express.Response, next: express.NextFunction) {
+  try {
+    const input = z.object({
+      ids: z.array(z.string().trim().min(1).max(64)).min(1).max(MAX_PAGE_SIZE),
+    }).parse(request.body);
+    const ids = [...new Set(input.ids)];
+    await prisma.$transaction(async transaction => {
+      const existing = await transaction.contactEnquiry.findMany({
+        where: { id: { in: ids } },
+        select: { id: true },
+      });
+      if (existing.length !== ids.length) throw new StaleContactEnquirySelectionError();
+
+      const deleted = await transaction.contactEnquiry.deleteMany({ where: { id: { in: ids } } });
+      if (deleted.count !== ids.length) throw new StaleContactEnquirySelectionError();
+
+      await transaction.activityLog.createMany({
+        data: ids.map(id => ({
+          userId: request.user!.id,
+          action: "DELETE",
+          entity: "CONTACT_ENQUIRY",
+          entityId: id,
+        })),
+      });
+    });
+    response.json({ data: { deletedCount: ids.length } });
+  } catch (error) {
+    handleContactEnquiryDeletionError(error, response, next);
+  }
 }
 
 const staffSelect = { id: true, name: true, email: true, role: true, isActive: true, createdAt: true } as const;

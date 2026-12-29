@@ -19,11 +19,20 @@ import {
   type ShopFilters,
 } from "./shop-state";
 import { ProductDetailContent } from "./product-details";
-import { CatalogueCacheStatus, CataloguePagination, CatalogueSkeletonGrid, CatalogueStatus } from "./catalogue-components";
+import { CatalogueCacheStatus, CataloguePageStatus, CataloguePagination, CatalogueSkeletonGrid, CatalogueStatus } from "./catalogue-components";
 import { VerifiedBadge } from "./verified-badge";
 import { CATEGORY_IMAGES, HERO_IMAGES } from "./config/homepageImages";
 import { optimizedProductImageUrl, PRODUCT_IMAGE_FALLBACK } from "./image-url";
-import { apiRequest, describeApiError, type ApiEnvelope } from "./api-client";
+import { ApiError, apiRequest, describeApiError, type ApiEnvelope } from "./api-client";
+import {
+  buildContactEnquiriesQuery,
+  formatContactEnquiryCount,
+  formatContactEnquiryDate,
+  getVisibleContactEnquirySelection,
+  selectVisibleContactEnquiries,
+  toggleVisibleContactEnquiry,
+  type ContactEnquirySortOrder,
+} from "./admin-contact-inquiries";
 import {
   AUTH_USER_QUERY_KEY,
   authenticationErrorMessage,
@@ -545,10 +554,11 @@ function BrandDiscovery({ products }: { products: Product[] }) {
 
 function HomeProductShelves() {
   const initialCatalogue = readCatalogueInitialData({ search: "", category: ALL_DEVICES_CATEGORY, sort: "Newest" });
-  const { data, isLoading, isError, error, refetch } = useQuery<ApiEnvelope<Product[]>>({
+  const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery<ApiEnvelope<Product[]>>({
     queryKey: ["home-catalogue"],
     queryFn: () => fetchAllCatalogueProducts({ search: "", category: ALL_DEVICES_CATEGORY, sort: "Newest" }),
     initialData: initialCatalogue?.data,
+    initialDataUpdatedAt: initialCatalogue?.createdAt,
     retry: catalogueRetryCount,
     retryDelay: catalogueRetryDelay,
     staleTime: 60_000,
@@ -588,7 +598,7 @@ function HomeProductShelves() {
     <DealsOfTheDay products={deals} />
     <HomePromotions />
     <HomeBrandOffers />
-    {isError && <div className="container"><CatalogueCacheStatus createdAt={initialCatalogue?.createdAt} onRetry={() => void refetch()} /></div>}
+    {isError && <div className="container"><CatalogueCacheStatus updatedAt={dataUpdatedAt} errorDetails={describeApiError(error)} onRetry={() => void refetch()} /></div>}
     <ProductRail id="new-arrivals" eyebrow="Fresh from the catalogue" title="Recently added" products={products.slice(0, 8)} viewAllTo={`${SHOP_ROUTE}?sort=newest`} />
     {categoryShelves.map(category => <ProductRail
       id={`shelf-${category.value}`}
@@ -989,10 +999,11 @@ function Products() {
     setSearchParams(updateShopRefinement(searchParams, key, value), { replace: true });
   };
   const initialCatalogue = readCatalogueInitialData({ search, category, sort });
-  const { data, isLoading, isError, refetch } = useQuery<ApiEnvelope<Product[]>>({
+  const { data, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useQuery<ApiEnvelope<Product[]>>({
     queryKey: ["products", search, category, sort],
     queryFn: () => fetchAllCatalogueProducts({ search, category, sort }),
     initialData: initialCatalogue?.data,
+    initialDataUpdatedAt: initialCatalogue?.createdAt,
     retry: catalogueRetryCount,
     retryDelay: catalogueRetryDelay,
     staleTime: 60_000,
@@ -1047,11 +1058,19 @@ function Products() {
           <label><span>Availability</span><select aria-label="Filter by availability" value={refinements.availability} onChange={event => updateRefinement("availability", event.target.value)}><option value="">Any availability</option><option value="in-stock">In stock</option><option value="out-of-stock">Out of stock</option></select></label>
           {hasFilters && <button className="clear-all-filters" type="button" onClick={clearFilters}>Clear filters</button>}
         </div>
-        {isError && data && <CatalogueCacheStatus createdAt={initialCatalogue?.createdAt} onRetry={() => void refetch()} />}
         {data && !isError && filteredProducts.length > 0 && <p className="product-results-count" role="status">Showing {visibleStart}–{visibleEnd} of {filteredProducts.length} devices</p>}
-        {isLoading && <CatalogueSkeletonGrid count={12} />}
-        {isError && !data && <CatalogueStatus state="error" onRetry={() => void refetch()} />}
-        {data && filteredProducts.length === 0 && <CatalogueStatus state="empty" hasFilters={hasFilters} onClear={clearFilters} />}
+        <CataloguePageStatus
+          isLoading={isLoading}
+          isFetching={isFetching}
+          isError={isError}
+          hasCatalogueData={data !== undefined}
+          hasProducts={filteredProducts.length > 0}
+          hasFilters={hasFilters}
+          updatedAt={dataUpdatedAt}
+          errorDetails={describeApiError(error)}
+          onRetry={() => void refetch()}
+          onClear={clearFilters}
+        />
         {data && filteredProducts.length > 0 && <>
           <div className="product-grid api-products">{products.map(product => <ProductCard product={product} key={product.id} />)}</div>
           {totalPages > 1 && <CataloguePagination page={page} totalPages={totalPages} onPrevious={() => setSearchParams(updateShopPage(searchParams, page - 1), { replace: true })} onNext={() => setSearchParams(updateShopPage(searchParams, page + 1), { replace: true })} />}
@@ -1130,7 +1149,7 @@ function Account() {
 }
 
 type AdminEnquiry = { id: string; status: string; adminNotes?: string | null; createdAt: string; name?: string; customerName?: string; companyName?: string; email?: string; message?: string; additionalDescription?: string | null };
-type DeleteTarget = { path: string; label: string };
+type DeleteTarget = { path: string; label: string; bulkEnquiryIds?: string[] };
 type DeleteNoticeState = { message: string; error: boolean };
 
 function DeleteConfirmation({ target, pending, onCancel, onConfirm }: { target: DeleteTarget | null; pending: boolean; onCancel: () => void; onConfirm: () => void }) {
@@ -1165,12 +1184,30 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
   const [note, setNote] = useState<Record<string, string>>({});
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<DeleteNoticeState | null>(null);
+  const [contactSort, setContactSort] = useState<ContactEnquirySortOrder>("newest");
+  const [selectedContactEnquiryIds, setSelectedContactEnquiryIds] = useState<Set<string>>(() => new Set());
   const endpoints = { enquiries: "/admin/enquiries", tradeins: "/admin/trade-ins", partnerships: "/admin/partnerships" };
   const [activityAction, setActivityAction] = useState("");
   const [activityUser, setActivityUser] = useState("");
   const [activityFrom, setActivityFrom] = useState("");
   const [activityTo, setActivityTo] = useState("");
-  const list = useQuery<AdminEnquiry[]>({ queryKey: ["admin-list", tab, status, search, page], queryFn: () => apiRequest<AdminEnquiry[]>(`${endpoints[tab as keyof typeof endpoints]}?${new URLSearchParams({ ...(status === "ALL" ? {} : { status }), ...(search ? { search } : {}), page: String(page), limit: "8" })}`).then(result => result.data), enabled: tab in endpoints });
+  const list = useQuery<AdminEnquiry[]>({
+    queryKey: ["admin-list", tab, status, search, page, tab === "enquiries" ? contactSort : "newest"],
+    queryFn: () => {
+      const query = tab === "enquiries"
+        ? buildContactEnquiriesQuery({ status, search, page, sort: contactSort })
+        : new URLSearchParams({ ...(status === "ALL" ? {} : { status }), ...(search ? { search } : {}), page: String(page), limit: "8" });
+      return apiRequest<AdminEnquiry[]>(`${endpoints[tab as keyof typeof endpoints]}?${query}`).then(result => result.data);
+    },
+    enabled: tab in endpoints,
+  });
+  const visibleContactEnquiryIds = tab === "enquiries" ? (list.data ?? []).map(item => item.id) : [];
+  const contactSelection = getVisibleContactEnquirySelection(visibleContactEnquiryIds, selectedContactEnquiryIds);
+  const selectedVisibleContactEnquiryIds = visibleContactEnquiryIds.filter(id => selectedContactEnquiryIds.has(id));
+  useEffect(() => {
+    setSelectedContactEnquiryIds(new Set());
+    setDeleteTarget(target => target?.bulkEnquiryIds ? null : target);
+  }, [tab, status, search, page, contactSort]);
   const update = useMutation({ mutationFn: ({ id, endpoint, value }: { id: string; endpoint: string; value: { status?: string; adminNotes?: string } }) => apiRequest<AdminEnquiry>(`${endpoint}/${id}`, { method: "PATCH", body: JSON.stringify(value) }), onSuccess: () => list.refetch() });
   const inventory = useQuery<Product[]>({ queryKey: ["admin-inventory"], queryFn: () => apiRequest<Product[]>("/admin/products").then(result => result.data), enabled: tab === "inventory" });
   const adjust = useMutation({ mutationFn: ({ id, quantity, reason }: { id: string; quantity: number; reason: string }) => apiRequest<Product>(`/admin/products/${id}/inventory`, { method: "POST", body: JSON.stringify({ quantity, reason }) }), onSuccess: () => inventory.refetch() });
@@ -1180,7 +1217,10 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
   const categories = useQuery<Array<{ id: string; name: string; isActive: boolean }>>({ queryKey: ["admin-categories"], queryFn: () => apiRequest<Array<{ id: string; name: string; isActive: boolean }>>("/admin/categories").then(result => result.data), enabled: tab === "categories" });
   const settings = useQuery<Array<{ key: string; value: string }>>({ queryKey: ["admin-settings"], queryFn: () => apiRequest<Array<{ key: string; value: string }>>("/admin/settings").then(result => result.data), enabled: tab === "settings" && canManage });
   const remove = useMutation({
-    mutationFn: (target: DeleteTarget) => apiRequest<null>(target.path, { method: "DELETE" }),
+    mutationFn: (target: DeleteTarget) => apiRequest<null | { deletedCount: number }>(target.path, {
+      method: "DELETE",
+      ...(target.bulkEnquiryIds ? { body: JSON.stringify({ ids: target.bulkEnquiryIds }) } : {}),
+    }),
     onSuccess: async (_result, target) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["admin-list"] }),
@@ -1194,11 +1234,36 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
         queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["products"] }),
       ]);
-      setDeleteNotice({ message: `${target.label} deleted successfully.`, error: false });
+      const refreshedContactEnquiries = queryClient.getQueryData<AdminEnquiry[]>([
+        "admin-list",
+        "enquiries",
+        status,
+        search,
+        page,
+        contactSort,
+      ]);
+      if (tab === "enquiries" && page > 1 && refreshedContactEnquiries?.length === 0) {
+        setPage(page - 1);
+      }
+      setDeleteNotice({
+        message: target.bulkEnquiryIds
+          ? `${formatContactEnquiryCount(target.bulkEnquiryIds.length)} deleted successfully.`
+          : `${target.label} deleted successfully.`,
+        error: false,
+      });
+      if (target.bulkEnquiryIds) setSelectedContactEnquiryIds(new Set());
       setDeleteTarget(null);
     },
-    onError: (error: Error) => {
-      setDeleteNotice({ message: error.message || "The record could not be deleted.", error: true });
+    onError: async (error: Error, target) => {
+      if (target.bulkEnquiryIds && error instanceof ApiError && error.code === "CONTACT_ENQUIRIES_CHANGED") {
+        await queryClient.invalidateQueries({ queryKey: ["admin-list", "enquiries"] });
+      }
+      setDeleteNotice({
+        message: error.message || (target.bulkEnquiryIds
+          ? "The selected enquiries could not be deleted. No enquiries were deleted; refresh and try again."
+          : "The record could not be deleted."),
+        error: true,
+      });
       setDeleteTarget(null);
     },
   });
@@ -1211,16 +1276,61 @@ function AdminOperations({ canManage }: { canManage: boolean }) {
     <DeleteNotice notice={deleteNotice} />
     <div className="admin-tabs">{tabs.map(([key, label]) => <button type="button" className={tab === key ? "active" : ""} onClick={() => { setTab(key); setPage(1); }} key={key}>{label}</button>)}</div>
     {(tab in endpoints) && <>
-      <div className="operations-toolbar"><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, email or message" /><select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option>ALL</option><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select></div>
-      <div className="admin-table">{list.isLoading ? <p className="admin-muted">Loading requests...</p> : list.data?.length ? list.data.map(item => {
+      <div className="operations-toolbar">
+        <input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, email or message" />
+        <select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} aria-label="Filter inquiries by status"><option>ALL</option><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select>
+        {tab === "enquiries" && <label className="contact-enquiry-sort">Date order
+          <select value={contactSort} onChange={event => { setContactSort(event.target.value as ContactEnquirySortOrder); setPage(1); }} aria-label="Sort contact enquiries by date">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+        </label>}
+      </div>
+      {tab === "enquiries" && canManage && <div className="contact-enquiry-bulk-actions">
+        <label className="contact-enquiry-select-all">
+          <input
+            type="checkbox"
+            checked={contactSelection.allSelected}
+            aria-checked={contactSelection.partiallySelected ? "mixed" : contactSelection.allSelected}
+            ref={element => { if (element) element.indeterminate = contactSelection.partiallySelected; }}
+            disabled={!visibleContactEnquiryIds.length || remove.isPending}
+            onChange={event => setSelectedContactEnquiryIds(selectVisibleContactEnquiries(visibleContactEnquiryIds, event.target.checked))}
+          />
+          <span>Select all on this page ({visibleContactEnquiryIds.length})</span>
+        </label>
+        <span className="contact-enquiry-selected-count" aria-live="polite">{contactSelection.selectedCount} selected</span>
+        <button
+          type="button"
+          className="contact-enquiry-delete-selected"
+          disabled={!selectedVisibleContactEnquiryIds.length || remove.isPending}
+          onClick={() => {
+            const ids = [...selectedVisibleContactEnquiryIds];
+            if (!ids.length) return;
+            setDeleteNotice(null);
+            setDeleteTarget({ path: "/admin/enquiries/bulk", label: formatContactEnquiryCount(ids.length), bulkEnquiryIds: ids });
+          }}
+        >Delete Selected ({contactSelection.selectedCount})</button>
+      </div>}
+      <div className={`admin-table${tab === "enquiries" ? " contact-enquiry-table" : ""}`}>{list.isLoading ? <p className="admin-muted">Loading requests...</p> : list.isError && tab === "enquiries" ? <div className="admin-empty contact-enquiry-load-error" role="alert">
+        <span>Contact enquiries could not be loaded.</span>
+        <button type="button" className="small-action" onClick={() => { void list.refetch(); }}>Retry</button>
+      </div> : list.data?.length ? list.data.map(item => {
         const label = item.name ?? item.customerName ?? item.companyName ?? "request";
         const deleteEndpoint = tab === "enquiries" ? "/admin/enquiries" : tab === "tradeins" ? "/admin/trade-ins" : "/admin/partnerships";
-        return <div className="admin-table-row enquiry-row" key={item.id}>
+        return <div className={`admin-table-row enquiry-row${tab === "enquiries" ? " contact-enquiry-row" : ""}`} key={item.id}>
+          {tab === "enquiries" && canManage && <label className="contact-enquiry-row-select" aria-label={`Select ${label}`}>
+            <input
+              type="checkbox"
+              checked={selectedContactEnquiryIds.has(item.id)}
+              disabled={remove.isPending}
+              onChange={event => setSelectedContactEnquiryIds(current => toggleVisibleContactEnquiry(current, visibleContactEnquiryIds, item.id, event.target.checked))}
+            />
+          </label>}
           <span><strong>{label}</strong><small>{item.message ?? item.additionalDescription ?? "Request details available"}</small></span>
           <span>{item.email ?? "—"}</span>
-          <span>{new Date(item.createdAt).toLocaleDateString("en-IN")}</span>
+          <span>{formatContactEnquiryDate(item.createdAt)}</span>
           <select value={item.status} onChange={event => update.mutate({ id: item.id, endpoint: endpoints[tab as keyof typeof endpoints], value: { status: event.target.value, adminNotes: item.adminNotes ?? undefined } })}><option>NEW</option><option>IN_PROGRESS</option><option>RESOLVED</option><option>ARCHIVED</option></select>
-          <div className="enquiry-note-action"><input value={note[item.id] ?? item.adminNotes ?? ""} onChange={event => setNote({ ...note, [item.id]: event.target.value })} onBlur={event => update.mutate({ id: item.id, endpoint: endpoints[tab as keyof typeof endpoints], value: { adminNotes: event.target.value } })} placeholder="Internal note" />{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${label}`} title="Delete record" onClick={() => requestDelete(`${deleteEndpoint}/${item.id}`, label)}><Trash2 size={16} /></button>}</div>
+          <div className="enquiry-note-action"><input value={note[item.id] ?? item.adminNotes ?? ""} onChange={event => setNote({ ...note, [item.id]: event.target.value })} onBlur={event => update.mutate({ id: item.id, endpoint: endpoints[tab as keyof typeof endpoints], value: { adminNotes: event.target.value } })} placeholder="Internal note" />{canManage && <button type="button" className="icon-button delete-action" aria-label={`Delete ${label}`} title="Delete record" disabled={remove.isPending} onClick={() => requestDelete(`${deleteEndpoint}/${item.id}`, label)}><Trash2 size={16} /></button>}</div>
         </div>;
       }) : <div className="admin-empty">No requests match this view.</div>}</div>
       <div className="pagination"><button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button><span>Server page {page}</span><button type="button" disabled={!list.data || list.data.length < 8} onClick={() => setPage(page + 1)}>Next</button></div>

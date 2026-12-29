@@ -21,6 +21,9 @@ export function getApiErrorStatus(error: unknown) {
 
 export function describeApiError(error: unknown) {
   const status = getApiErrorStatus(error);
+  if (status === 408 || (status !== undefined && status >= 500)) {
+    return `HTTP ${status}: The service is temporarily unavailable.`;
+  }
   const message = error instanceof Error
     ? error.message
     : typeof error === "string"
@@ -29,6 +32,20 @@ export function describeApiError(error: unknown) {
         ? error.message
         : "No additional request details were provided.";
   return `${status === undefined ? "" : `HTTP ${status}: `}${message}`;
+}
+
+function getRetryAfterSeconds(value: string | null) {
+  const header = value?.trim();
+  if (!header) return undefined;
+  if (/^\d+$/.test(header)) {
+    const seconds = Number(header);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
+  if (!/[A-Za-z]/.test(header)) return undefined;
+  const retryAt = Date.parse(header);
+  return Number.isFinite(retryAt)
+    ? Math.max(0, Math.ceil((retryAt - Date.now()) / 1000))
+    : undefined;
 }
 
 const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
@@ -224,6 +241,7 @@ export async function apiRequest<T>(path: string, options?: RequestInit): Promis
       ? await requestSharedGet(requestKey, requestUrl, requestOptions, requestOptions.signal)
       : await fetch(requestUrl, requestOptions);
     if (response.status === 204) return { data: null as T };
+    const retryAfterSeconds = getRetryAfterSeconds(response.headers.get("Retry-After"));
     let body: ApiEnvelope<T> & { error?: { message?: string } };
     try {
       const bodyPromise = response.json() as Promise<ApiEnvelope<T> & { error?: { message?: string } }>;
@@ -232,12 +250,10 @@ export async function apiRequest<T>(path: string, options?: RequestInit): Promis
         : await bodyPromise;
     } catch (error) {
       if (options?.signal?.aborted) throw error;
-      if (!response.ok) throw new ApiError(`The API request failed with HTTP ${response.status}.`, response.status);
+      if (!response.ok) throw new ApiError(`The API request failed with HTTP ${response.status}.`, response.status, undefined, retryAfterSeconds);
       throw new ApiError("The API returned an invalid response.", response.status);
     }
     if (!response.ok) {
-      const retryAfterHeader = response.headers.get("Retry-After");
-      const retryAfterSeconds = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : undefined;
       throw new ApiError(
         body.error?.message ?? "The request could not be completed.",
         response.status,

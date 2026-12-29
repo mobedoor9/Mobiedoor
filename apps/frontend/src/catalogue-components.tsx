@@ -41,10 +41,48 @@ export function CatalogueStatus({ state, hasFilters = false, onClear, errorDetai
   return <div className="catalogue-state" role="status"><Search size={25} /><h2>{hasFilters ? "No devices match these filters." : "No published devices yet."}</h2><p>{hasFilters ? "Try a different brand, model or category." : "The live catalogue is being prepared. Check back soon or ask our team about availability."}</p>{hasFilters && onClear && <button type="button" className="button text" onClick={onClear}>Clear filters <X size={16} /></button>}</div>;
 }
 
-export function CatalogueCacheStatus({ createdAt, onRetry }: { createdAt?: number; onRetry?: () => void }) {
-  const age = createdAt ? Math.max(0, Math.round((Date.now() - createdAt) / 60_000)) : undefined;
+export function CatalogueCacheStatus({ updatedAt, errorDetails, onRetry }: { updatedAt?: number; errorDetails?: string; onRetry?: () => void }) {
+  const age = updatedAt ? Math.max(0, Math.round((Date.now() - updatedAt) / 60_000)) : undefined;
   return <div className="catalogue-cache-status" role="status">
-    <span>Cached catalogue{age !== undefined ? ` (${age < 1 ? "just now" : `${age} min ago`})` : ""} — live revalidation is in progress.</span>
+    <span>Showing cached catalogue{age !== undefined ? ` (${age < 1 ? "just now" : `${age} min ago`})` : ""} — {errorDetails ? "the latest refresh failed." : "checking for updates."}</span>
+    {errorDetails && <span> Last request error: {errorDetails}</span>}
     {onRetry && <button type="button" onClick={onRetry}>Retry now</button>}
   </div>;
+}
+
+export function CataloguePageStatus({
+  isLoading,
+  isFetching,
+  isError,
+  hasCatalogueData,
+  hasProducts,
+  hasFilters,
+  updatedAt,
+  errorDetails,
+  onRetry,
+  onClear,
+}: {
+  isLoading: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  hasCatalogueData: boolean;
+  hasProducts: boolean;
+  hasFilters: boolean;
+  updatedAt?: number;
+  errorDetails?: string;
+  onRetry: () => void;
+  onClear: () => void;
+}) {
+  if (isLoading) return <CatalogueSkeletonGrid count={12} />;
+  if (isError && hasCatalogueData) {
+    return <CatalogueCacheStatus updatedAt={updatedAt} errorDetails={errorDetails} onRetry={onRetry} />;
+  }
+  if (isFetching && hasCatalogueData && !hasProducts) {
+    return <CatalogueCacheStatus updatedAt={updatedAt} onRetry={onRetry} />;
+  }
+  if (isError) return <CatalogueStatus state="error" errorDetails={errorDetails} onRetry={onRetry} />;
+  if (hasCatalogueData && !hasProducts) {
+    return <CatalogueStatus state="empty" hasFilters={hasFilters} onClear={onClear} />;
+  }
+  return null;
 }

@@ -843,7 +843,7 @@ app.post("/auth/deactivate", requireAuth, async (request, response, next) => {
       if (current.role === UserRole.FOUNDER || current.role === UserRole.ADMIN) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) {
@@ -1489,7 +1489,7 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
       if (removesLastPrivilegedAccount) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) {
@@ -1547,7 +1547,7 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
       if (user.isActive && privilegedRoles.includes(user.role)) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };

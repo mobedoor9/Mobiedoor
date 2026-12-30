@@ -11,15 +11,17 @@ import { imageSize } from "image-size";
 import { z } from "zod";
 import { Prisma, ProductAvailability, UserRole } from "@prisma/client";
 import { prisma } from "./lib/prisma.js";
-import { cleanupExpiredSessions, createSessionInTransaction, destroySession, hashPassword, loadUser, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
+import { cleanupExpiredSessions, clearSessionCookie, createSessionInTransaction, destroySession, hashPassword, loadUser, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { sendOwnerRepairBookingNotification, type OwnerRepairBookingNotification } from "./repair-booking-notifications.js";
 import { createRepairBookingCsv, createRepairBookingXlsx } from "./repair-booking-export.js";
+import { ResendApiError, sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
 import { HttpAiMarketValuationProvider, configureAiMarketValuationProvider } from "./sell-mobile/ai-market-valuation.js";
+import { createEnquiryCsv, createEnquiryXlsx, type EnquiryExportRow } from "./enquiry-export.js";
 
 const app = express();
 app.set("trust proxy", config.trustProxy);
@@ -238,8 +240,8 @@ const repairBookingFilterSchema = z.object({
     return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
   }, "Enter a valid appointment date.").optional(),
 });
-const staffSchema = z.object({ name: z.string().trim().min(2).max(100), email: z.string().trim().email().max(254), password: z.string().min(10).max(200), role: z.enum(["ADMIN", "STAFF"]) });
-const staffUpdateSchema = z.object({ name: z.string().trim().min(2).max(100).optional(), email: z.string().trim().email().max(254).optional(), password: z.string().min(10).max(200).optional(), role: z.enum(["ADMIN", "STAFF"]).optional(), isActive: z.boolean().optional() });
+const staffSchema = z.object({ name: z.string().trim().min(2).max(100), email: z.string().trim().email().max(254), password: z.string().min(10).max(200), role: z.enum(["FOUNDER", "ADMIN", "STAFF"]) });
+const staffUpdateSchema = z.object({ name: z.string().trim().min(2).max(100).optional(), email: z.string().trim().email().max(254).optional(), password: z.string().min(10).max(200).optional(), role: z.enum(["FOUNDER", "ADMIN", "STAFF"]).optional(), isActive: z.boolean().optional() });
 const categorySchema = z.object({ name: z.string().trim().min(2).max(80), isActive: z.boolean().default(true) });
 const settingSchema = z.object({ value: z.string().trim().max(10000) });
 
@@ -404,11 +406,71 @@ app.get("/categories", async (_request, response, next) => {
   }
 });
 
+async function notifyInquiryOwner(inquiry: OwnerInquiryNotification) {
+  try {
+    const providerEmailId = await sendOwnerInquiryNotification(inquiry);
+    logger.info("Owner inquiry notification accepted by email provider", {
+      inquiryId: inquiry.id,
+      inquiryCategory: inquiry.category,
+      providerEmailId,
+    });
+  } catch (error) {
+    const providerError = error instanceof ResendApiError ? error.providerError : undefined;
+    logger.error("Owner inquiry notification failed after inquiry persistence", undefined, {
+      inquiryId: inquiry.id,
+      inquiryCategory: inquiry.category,
+      ...(error instanceof ResendApiError ? {
+        httpStatus: error.httpStatus,
+        providerErrorCode: providerError?.code,
+        providerErrorName: providerError?.name,
+        providerErrorMessage: providerError?.message,
+      } : {}),
+    });
+  }
+}
+
+function inquiryNotification(
+  inquiry: { id: string; createdAt: Date },
+  category: InquiryCategory,
+  customerName: string,
+  phoneNumber: string,
+  email: string | undefined,
+  description: string,
+): OwnerInquiryNotification {
+  return {
+    id: inquiry.id,
+    category,
+    customerName,
+    phoneNumber,
+    email,
+    description,
+    submittedAt: inquiry.createdAt,
+    adminDashboardUrl: `${config.frontendUrl}/admin#operations`,
+  };
+}
+
 app.post("/enquiries", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.contactEnquiry.create({ data: enquirySchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your enquiry has been received." }); } catch (error) { next(error); }
+  try {
+    const input = enquirySchema.parse(request.body);
+    const data = await prisma.contactEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    await notifyInquiryOwner(inquiryNotification(data, "General contact", input.name, input.phoneNumber, input.email, input.message));
+    response.status(201).json({ data, message: "Your enquiry has been received." });
+  } catch (error) { next(error); }
 });
 app.post("/trade-in", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.tradeInEnquiry.create({ data: tradeInSchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your trade-in request has been received." }); } catch (error) { next(error); }
+  try {
+    const input = tradeInSchema.parse(request.body);
+    const data = await prisma.tradeInEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    const description = [
+      `City: ${input.city}`,
+      `Device: ${input.deviceBrand} ${input.deviceModel}`,
+      `Condition: ${input.deviceCondition}`,
+      ...(input.purchaseYear ? [`Purchase year: ${input.purchaseYear}`] : []),
+      `Customer description:\n${input.additionalDescription || "Not provided."}`,
+    ].join("\n");
+    await notifyInquiryOwner(inquiryNotification(data, "Trade-in", input.customerName, input.phoneNumber, input.email, description));
+    response.status(201).json({ data, message: "Your trade-in request has been received." });
+  } catch (error) { next(error); }
 });
 const repairStatusTransitions: Record<string, ReadonlySet<string>> = {
   PENDING: new Set(["CONFIRMED", "CANCELLED", "REJECTED"]),
@@ -633,7 +695,13 @@ app.patch("/admin/repair-bookings/:identifier/status", requireAuth, requireRoles
   }
 });
 app.post("/partnerships", publicMutationLimiter, async (request, response, next) => {
-  try { const data = await prisma.partnershipEnquiry.create({ data: partnershipSchema.parse(request.body), select: { id: true, createdAt: true } }); response.status(201).json({ data, message: "Your partnership enquiry has been received." }); } catch (error) { next(error); }
+  try {
+    const input = partnershipSchema.parse(request.body);
+    const data = await prisma.partnershipEnquiry.create({ data: input, select: { id: true, createdAt: true } });
+    const description = `Company: ${input.companyName}\nCity: ${input.city}\n\n${input.message}`;
+    await notifyInquiryOwner(inquiryNotification(data, "Partnership", input.contactName, input.phoneNumber, input.email, description));
+    response.status(201).json({ data, message: "Your partnership enquiry has been received." });
+  } catch (error) { next(error); }
 });
 
 app.post("/auth/login", loginRequestLimiter, async (request, response, next) => {
@@ -720,7 +788,7 @@ app.post("/auth/setup", setupLimiter, async (request, response, next) => {
       });
       await transaction.initialSetupState.update({ where: { id: 1 }, data: { completedAt: new Date() } });
       return created;
-    });
+    }, { maxWait: 5_000 });
     response.status(201).json({ data: user, message: "Initial Founder account created. Please sign in." });
   } catch (error) {
     if (error instanceof SetupUnavailableError) {
@@ -760,6 +828,43 @@ app.post("/auth/logout", requireAuth, async (request, response, next) => {
   try { await destroySession(request, response); response.status(204).send(); } catch (error) { next(error); }
 });
 app.get("/auth/me", requireAuth, (request, response) => response.json({ data: request.user }));
+app.post("/auth/deactivate", requireAuth, async (request, response, next) => {
+  try {
+    const input = z.object({ password: z.string().min(10).max(200) }).parse(request.body);
+    const outcome = await prisma.$transaction(async transaction => {
+      const current = await transaction.user.findUnique({
+        where: { id: request.user!.id },
+        select: { id: true, passwordHash: true, role: true, isActive: true },
+      });
+      if (!current || !current.isActive) return { error: { status: 403, code: "ACCOUNT_INACTIVE", message: "This account is already inactive." } };
+      if (!(await verifyPassword(input.password, current.passwordHash))) {
+        return { error: { status: 401, code: "INVALID_CREDENTIALS", message: "The password is incorrect." } };
+      }
+      if (current.role === UserRole.FOUNDER || current.role === UserRole.ADMIN) {
+        const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM users
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
+          FOR UPDATE
+        `;
+        if (activePrivilegedUsers.length <= 1) {
+          return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };
+        }
+      }
+      await transaction.user.update({ where: { id: current.id }, data: { isActive: false } });
+      await transaction.session.deleteMany({ where: { userId: current.id } });
+      await transaction.activityLog.create({
+        data: { userId: current.id, action: "DEACTIVATE", entity: "ACCOUNT", entityId: current.id },
+      });
+      return { error: null };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (outcome.error) {
+      response.status(outcome.error.status).json({ error: { code: outcome.error.code, message: outcome.error.message } });
+      return;
+    }
+    clearSessionCookie(response);
+    response.status(204).send();
+  } catch (error) { next(error); }
+});
 
 app.post("/admin/product-images", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, productImageUpload.single("image"), async (request, response, next) => {
   try {
@@ -1118,6 +1223,64 @@ async function enquiryList(request: express.Request, response: express.Response,
 app.get("/admin/enquiries", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "contact"));
 app.get("/admin/trade-ins", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "trade"));
 app.get("/admin/partnerships", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), (request, response, next) => enquiryList(request, response, next, "partnership"));
+
+async function getEnquiryExportRows(type: "contact" | "trade" | "partnership", status?: string, search?: string): Promise<EnquiryExportRow[]> {
+  const statusWhere = status ? { status: status as "NEW" | "IN_PROGRESS" | "RESOLVED" | "ARCHIVED" } : {};
+  if (type === "contact") {
+    const rows = await prisma.contactEnquiry.findMany({
+      where: { ...statusWhere, ...(search ? { OR: [{ name: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(row => ({
+      ID: row.id, Category: "General contact", Name: row.name, Email: row.email, "Phone number": row.phoneNumber,
+      Company: "", City: "", "Device brand": "", "Device model": "", "Device condition": "", "Purchase year": "",
+      Message: row.message, "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+    }));
+  }
+  if (type === "trade") {
+    const rows = await prisma.tradeInEnquiry.findMany({
+      where: { ...statusWhere, ...(search ? { OR: [{ customerName: { contains: search } }, { email: { contains: search } }, { deviceModel: { contains: search } }] } : {}) },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(row => ({
+      ID: row.id, Category: "Trade-in", Name: row.customerName, Email: row.email ?? "", "Phone number": row.phoneNumber,
+      Company: "", City: row.city, "Device brand": row.deviceBrand, "Device model": row.deviceModel,
+      "Device condition": row.deviceCondition, "Purchase year": row.purchaseYear ?? "", Message: row.additionalDescription ?? "",
+      "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+    }));
+  }
+  const rows = await prisma.partnershipEnquiry.findMany({
+    where: { ...statusWhere, ...(search ? { OR: [{ companyName: { contains: search } }, { contactName: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
+    orderBy: { createdAt: "desc" },
+  });
+  return rows.map(row => ({
+    ID: row.id, Category: "Partnership", Name: row.contactName, Email: row.email, "Phone number": row.phoneNumber,
+    Company: row.companyName, City: row.city, "Device brand": "", "Device model": "", "Device condition": "", "Purchase year": "",
+    Message: row.message, "Submitted at": row.createdAt.toISOString(), Status: row.status, "Admin notes": row.adminNotes ?? "",
+  }));
+}
+
+app.get("/admin/enquiries/export", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = z.object({
+      queue: z.enum(["contact", "trade", "partnership"]).default("contact"),
+      format: z.enum(["csv", "xlsx"]).default("csv"),
+      status: z.enum(["NEW", "IN_PROGRESS", "RESOLVED", "ARCHIVED"]).optional(),
+      search: z.string().trim().max(100).optional(),
+    }).parse(request.query);
+    const rows = await getEnquiryExportRows(query.queue, query.status, query.search);
+    const filename = `${query.queue}-enquiries-${new Date().toISOString().slice(0, 10)}.${query.format}`;
+    if (query.format === "csv") {
+      response.setHeader("Content-Type", "text/csv; charset=utf-8");
+      response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      response.send(createEnquiryCsv(rows));
+      return;
+    }
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    response.send(createEnquiryXlsx(rows));
+  } catch (error) { next(error); }
+});
 app.patch("/admin/enquiries/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "contact"));
 app.patch("/admin/trade-ins/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "trade"));
 app.patch("/admin/partnerships/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => updateEnquiry(request, response, next, "partnership"));
@@ -1222,14 +1385,75 @@ async function deleteContactEnquiries(request: express.Request, response: expres
 }
 
 const staffSelect = { id: true, name: true, email: true, role: true, isActive: true, createdAt: true } as const;
-const operationalStaffRoles: UserRole[] = [UserRole.ADMIN, UserRole.STAFF];
-app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (_request, response, next) => { try { response.json({ data: await prisma.user.findMany({ where: { role: { in: operationalStaffRoles } }, orderBy: { createdAt: "desc" }, select: staffSelect }) }); } catch (error) { next(error); } });
+const operationalStaffRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN, UserRole.STAFF];
+const managedAccountRoles: UserRole[] = [...operationalStaffRoles, UserRole.CUSTOMER];
+const privilegedRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN];
+app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
+  try {
+    const query = z.object({
+      role: z.enum(["CUSTOMER"]).optional(),
+      search: z.string().trim().max(100).optional(),
+    }).parse(request.query);
+    if (query.role === "CUSTOMER" && (!query.search || query.search.length < 2)) {
+      response.status(400).json({ error: { code: "CUSTOMER_SEARCH_REQUIRED", message: "Enter at least two characters to search customer accounts." } });
+      return;
+    }
+    const customerSearch = query.role === "CUSTOMER";
+    const data = await prisma.user.findMany({
+      where: customerSearch
+        ? {
+          role: UserRole.CUSTOMER,
+          isActive: true,
+          OR: [
+            { name: { contains: query.search } },
+            { email: { contains: query.search } },
+          ],
+        }
+        : { role: { in: operationalStaffRoles } },
+      orderBy: { createdAt: "desc" },
+      ...(customerSearch ? { take: 50 } : {}),
+      select: staffSelect,
+    });
+    response.json({ data });
+  } catch (error) { next(error); }
+});
 app.post("/admin/staff", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
-  try { const input = staffSchema.parse(request.body); const user = await prisma.user.create({ data: { name: input.name, email: input.email, role: input.role, passwordHash: await hashPassword(input.password) }, select: staffSelect }); await recordActivity(request.user!.id, "CREATE", "STAFF", user.id); response.status(201).json({ data: user }); } catch (error) { next(error); }
+  try {
+    const input = staffSchema.parse(request.body);
+    if (input.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+      response.status(403).json({ error: { code: "FOUNDER_ROLE_FORBIDDEN", message: "Only a Founder may create a Founder account." } });
+      return;
+    }
+    if (request.user!.role === UserRole.ADMIN && input.role !== UserRole.STAFF) {
+      response.status(403).json({ error: { code: "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", message: "Admins may create Staff accounts only." } });
+      return;
+    }
+    const user = await prisma.$transaction(async transaction => {
+      const created = await transaction.user.create({
+        data: { name: input.name, email: normalizeEmail(input.email), role: input.role, passwordHash: await hashPassword(input.password) },
+        select: staffSelect,
+      });
+      await transaction.activityLog.create({
+        data: { userId: request.user!.id, action: "CREATE", entity: "STAFF", entityId: created.id },
+      });
+      return created;
+    });
+    response.status(201).json({ data: user });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      response.status(409).json({ error: { code: "EMAIL_ALREADY_REGISTERED", message: "An account with that email already exists." } });
+      return;
+    }
+    next(error);
+  }
 });
 app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMutationLimiter, async (request, response, next) => {
   try {
     const input = staffUpdateSchema.parse(request.body);
+    if (input.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+      response.status(403).json({ error: { code: "FOUNDER_ROLE_FORBIDDEN", message: "Only a Founder may grant the Founder role." } });
+      return;
+    }
     const { password, ...rest } = input;
     const userId = getParam(request, "id");
     const passwordHash = password ? await hashPassword(password) : undefined;
@@ -1238,35 +1462,62 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
         where: { id: userId },
         select: { role: true, isActive: true },
       });
-      if (current?.role === UserRole.FOUNDER) {
+      if (current?.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
         throw new StaffManagementError(403, "FOUNDER_PROTECTED", "Founder accounts cannot be changed through staff management.");
       }
-      if (!current || !operationalStaffRoles.includes(current.role)) {
-        throw new StaffManagementError(404, "STAFF_ACCOUNT_NOT_FOUND", "The operational staff account was not found.");
+      if (!current || !managedAccountRoles.includes(current.role)) {
+        throw new StaffManagementError(404, "STAFF_ACCOUNT_NOT_FOUND", "The account was not found.");
       }
-      const removesLastPrivilegedAccount = current.role === UserRole.ADMIN && current.isActive &&
-        (input.isActive === false || input.role === UserRole.STAFF);
+      if (userId === request.user!.id && input.role !== undefined && input.role !== current.role) {
+        throw new StaffManagementError(403, "SELF_ROLE_CHANGE_FORBIDDEN", "You cannot change your own role.");
+      }
+      if (current.role === UserRole.CUSTOMER) {
+        if (!input.role || Object.keys(input).some(field => field !== "role")) {
+          throw new StaffManagementError(400, "CUSTOMER_ROLE_CHANGE_REQUIRED", "Customer accounts may only be promoted by changing their role.");
+        }
+        if (!current.isActive) {
+          throw new StaffManagementError(409, "INACTIVE_CUSTOMER_CANNOT_BE_PROMOTED", "Inactive customer accounts cannot be promoted.");
+        }
+        if (request.user!.role === UserRole.ADMIN && input.role !== UserRole.STAFF) {
+          throw new StaffManagementError(403, "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", "Admins may promote customers to Staff only.");
+        }
+      } else if (request.user!.role === UserRole.ADMIN && input.role && input.role !== UserRole.STAFF && input.role !== current.role) {
+        throw new StaffManagementError(403, "ADMIN_ROLE_ASSIGNMENT_FORBIDDEN", "Admins may assign Staff roles only.");
+      }
+      const removesLastPrivilegedAccount = privilegedRoles.includes(current.role) && current.isActive &&
+        (input.isActive === false || (input.role !== undefined && !privilegedRoles.includes(input.role)));
       if (removesLastPrivilegedAccount) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) {
           throw new StaffManagementError(409, "LAST_ACTIVE_ADMIN", "At least one active Founder or Admin account must remain.");
         }
       }
+      if (userId === request.user!.id && input.isActive === false) {
+        throw new StaffManagementError(403, "SELF_DEACTIVATION_FORBIDDEN", "You cannot deactivate your own account.");
+      }
       const updatedUser = await transaction.user.update({
         where: { id: userId },
-        data: { ...rest, ...(passwordHash ? { passwordHash } : {}) },
+        data: { ...rest, ...(rest.email ? { email: normalizeEmail(rest.email) } : {}), ...(passwordHash ? { passwordHash } : {}) },
         select: staffSelect,
       });
-      if (passwordHash) {
+      if (passwordHash || input.isActive === false) {
         await transaction.session.deleteMany({ where: { userId } });
       }
+      await transaction.activityLog.create({
+        data: {
+          userId: request.user!.id,
+          action: "UPDATE",
+          entity: updatedUser.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF",
+          entityId: updatedUser.id,
+          metadata: { fields: Object.keys(input).filter(field => field !== "password") },
+        },
+      });
       return updatedUser;
     });
-    await recordActivity(request.user!.id, "UPDATE", "STAFF", user.id, { fields: Object.keys(input).filter(field => field !== "password") });
     response.json({ data: user });
   } catch (error) {
     if (error instanceof StaffManagementError) {
@@ -1280,28 +1531,41 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
   try {
     const userId = getParam(request, "id");
     const outcome = await prisma.$transaction(async transaction => {
-      const user = await transaction.user.findUnique({ where: { id: userId }, select: { role: true, isActive: true } });
-      if (user?.role === UserRole.FOUNDER) return { error: { status: 403, code: "FOUNDER_PROTECTED", message: "Founder accounts cannot be deleted through staff management." } };
-      if (!user || !operationalStaffRoles.includes(user.role)) return { error: { status: 404, code: "STAFF_ACCOUNT_NOT_FOUND", message: "The operational staff account was not found." } };
-      if (user.role === UserRole.ADMIN && user.isActive) {
+      const [lockedUser] = await transaction.$queryRaw<Array<{ role: UserRole; isActive: boolean | number }>>`
+        SELECT role, is_active AS isActive
+        FROM users
+        WHERE id = ${userId}
+        FOR UPDATE
+      `;
+      const user = lockedUser
+        ? { role: lockedUser.role, isActive: Boolean(lockedUser.isActive) }
+        : null;
+      if (!user || !managedAccountRoles.includes(user.role)) return { error: { status: 404, code: "STAFF_ACCOUNT_NOT_FOUND", message: "The account was not found." } };
+      if (user.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
+        return { error: { status: 403, code: "FOUNDER_PROTECTED", message: "Only a Founder may delete a Founder account." } };
+      }
+      if (user.isActive && privilegedRoles.includes(user.role)) {
         const activePrivilegedUsers = await transaction.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM users
-          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = 1
+          WHERE role IN ('FOUNDER', 'ADMIN') AND is_active = TRUE
           FOR UPDATE
         `;
         if (activePrivilegedUsers.length <= 1) return { error: { status: 409, code: "LAST_ACTIVE_ADMIN", message: "At least one active Founder or Admin account must remain." } };
+      }
+      if (user.isActive) {
+        return { error: { status: 409, code: "ACTIVE_ACCOUNT_DELETE_FORBIDDEN", message: "Active accounts cannot be deleted. Deactivate the account first." } };
       }
       const [activityCount, adjustmentCount] = await Promise.all([
         transaction.activityLog.count({ where: { userId } }),
         transaction.inventoryAdjustment.count({ where: { userId } }),
       ]);
       if (activityCount > 0 || adjustmentCount > 0) {
-        return { error: { status: 409, code: "STAFF_HAS_HISTORY", message: "This account has activity or inventory history and cannot be deleted. Deactivate it to preserve historical records." } };
+        return { error: { status: 409, code: "ACCOUNT_HAS_HISTORY", message: "This account has activity or inventory history and cannot be deleted." } };
       }
       await transaction.session.deleteMany({ where: { userId } });
       await transaction.user.delete({ where: { id: userId } });
       await transaction.activityLog.create({
-        data: { userId: request.user!.id, action: "DELETE", entity: "STAFF", entityId: userId },
+        data: { userId: request.user!.id, action: "DELETE", entity: user.role === UserRole.CUSTOMER ? "CUSTOMER" : "STAFF", entityId: userId },
       });
       return { error: null };
     });
@@ -1310,7 +1574,13 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
       return;
     }
     response.status(204).send();
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+      response.status(409).json({ error: { code: "ACCOUNT_HAS_REFERENCED_DATA", message: "This account has related records and cannot be deleted. Deactivate it to preserve its history." } });
+      return;
+    }
+    next(error);
+  }
 });
 app.get("/admin/activity", requireAuth, requireRoles(...adminRoles, UserRole.STAFF), async (request, response, next) => {
   try {

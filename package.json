@@ -13,9 +13,13 @@
     "typecheck": "npm run typecheck --workspace @mobiedoor/backend && npm run typecheck --workspace @mobiedoor/frontend",
     "test": "npm run test --workspace @mobiedoor/backend",
     "db:validate": "npm run db:validate --workspace @mobiedoor/backend",
+    "db:validate:mysql": "npm run db:validate:mysql --workspace @mobiedoor/backend",
     "db:generate": "npm run db:generate --workspace @mobiedoor/backend",
+    "db:generate:mysql": "npm run db:generate:mysql --workspace @mobiedoor/backend",
     "db:push": "npm run db:push --workspace @mobiedoor/backend",
-    "db:migrate": "npm run db:migrate --workspace @mobiedoor/backend"
+    "db:push:mysql": "npm run db:push:mysql --workspace @mobiedoor/backend",
+    "db:migrate": "npm run db:migrate --workspace @mobiedoor/backend",
+    "db:migrate:mysql": "npm run db:migrate:mysql --workspace @mobiedoor/backend"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

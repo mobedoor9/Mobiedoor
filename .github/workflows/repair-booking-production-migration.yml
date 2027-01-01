@@ -55,7 +55,7 @@ jobs:
       - name: Generate backend Prisma client
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: npm run db:generate --workspace @mobiedoor/backend -- --schema prisma/schema.prisma
+        run: npm run db:generate:mysql --workspace @mobiedoor/backend
 
       - name: Verify target and exact pending migration
         env:
@@ -163,7 +163,7 @@ jobs:
       - name: Deploy the approved Prisma migration
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: npm run db:deploy --workspace @mobiedoor/backend
+        run: npm run db:deploy:mysql --workspace @mobiedoor/backend
 
       - name: Verify migration, table, indexes, and foreign keys
         env:

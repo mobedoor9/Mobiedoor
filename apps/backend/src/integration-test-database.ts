@@ -1,23 +1,17 @@
-const allowedHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+import { isLoopbackHostname, parseDatabaseUrl } from "./database-url-validation.js";
 
-function getRawHostname(authority: string) {
-  const hostAndPort = authority.slice(authority.lastIndexOf("@") + 1);
-  if (hostAndPort.startsWith("[")) {
-    const closingBracket = hostAndPort.indexOf("]");
-    return closingBracket === -1 ? "" : hostAndPort.slice(0, closingBracket + 1).toLowerCase();
-  }
-
-  const portSeparator = hostAndPort.lastIndexOf(":");
-  return (portSeparator === -1 ? hostAndPort : hostAndPort.slice(0, portSeparator)).toLowerCase();
-}
+const allowedHosts = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 function validateLocalTestDatabaseUrl(
   value: string | undefined,
   variableName: string,
   databaseNames: readonly string[],
+  allowPostgres = true,
 ) {
   const expectedDatabases = databaseNames.join(" or ");
-  const errorMessage = `${variableName} must target local MySQL database ${expectedDatabases}.`;
+  const errorMessage = allowPostgres
+    ? `${variableName} must target a local MySQL or PostgreSQL database ${expectedDatabases}.`
+    : `${variableName} must target local MySQL database ${expectedDatabases}.`;
   if (!value?.trim()) {
     throw new Error(`${variableName} is required for database integration tests.`);
   }
@@ -32,18 +26,22 @@ function validateLocalTestDatabaseUrl(
 
   const urlParts = url.match(/^[a-z][a-z\d+.-]*:\/\/([^/?#]*)([^?#]*)/i);
   if (!urlParts) throw new Error(errorMessage);
-
-  const hasApprovedDatabasePath = databaseNames.some(databaseName => {
-    const databasePath = `/${databaseName}`;
-    return urlParts[2] === databasePath && parsed.pathname === databasePath;
-  });
-  if (
-    parsed.protocol !== "mysql:" ||
-    !allowedHosts.has(getRawHostname(urlParts[1])) ||
-    !hasApprovedDatabasePath
-  ) {
+  let providerUrl;
+  try {
+    providerUrl = parseDatabaseUrl(url);
+  } catch {
     throw new Error(errorMessage);
   }
+  const hostname = providerUrl.hostname;
+  const hasApprovedDatabasePath = databaseNames.some(databaseName => `/${databaseName}` === providerUrl.pathname);
+  if (
+    (providerUrl.provider !== "mysql" && (!allowPostgres || providerUrl.provider !== "postgresql")) ||
+    !allowedHosts.has(hostname) ||
+    !isLoopbackHostname(hostname) ||
+    !hasApprovedDatabasePath ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) throw new Error(errorMessage);
 
   return url;
 }
@@ -53,5 +51,5 @@ export function validateTestDatabaseUrl(value: string | undefined) {
 }
 
 export function validateSellMobileTestDatabaseUrl(value: string | undefined) {
-  return validateLocalTestDatabaseUrl(value, "SELL_MOBILE_TEST_DATABASE_URL", ["mobiedoor_sell_test"]);
+  return validateLocalTestDatabaseUrl(value, "SELL_MOBILE_TEST_DATABASE_URL", ["mobiedoor_sell_test"], false);
 }

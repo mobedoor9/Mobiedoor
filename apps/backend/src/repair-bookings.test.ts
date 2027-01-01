@@ -3,9 +3,15 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 import { strFromU8, unzipSync } from "fflate";
-import { app, generateRepairBookingReference, normalizeIndianMobile, validateFutureRepairAppointment } from "./server.js";
+import { app, fingerprintRepairBookingPayload, generateRepairBookingReference, normalizeIndianMobile, validateFutureRepairAppointment } from "./server.js";
 import { prisma } from "./lib/prisma.js";
 import { logger } from "./logger.js";
+import { MAX_REPAIR_BOOKING_EXPORT_ROWS } from "./repair-booking-export.js";
+
+vi.mock("./auth.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./auth.js")>();
+  return { ...actual, cleanupExpiredSessions: vi.fn().mockResolvedValue({ count: 0 }) };
+});
 
 const { ownerRepairBookingNotificationMock } = vi.hoisted(() => ({
   ownerRepairBookingNotificationMock: vi.fn(),
@@ -225,6 +231,253 @@ describe("Repair booking backend", () => {
     expect(JSON.stringify(logError.mock.calls)).not.toContain(providerFailure);
   });
 
+  it("returns the saved booking when owner email delivery times out", async () => {
+    const savedBooking = persistedRepairBooking();
+    vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(savedBooking as never);
+    ownerRepairBookingNotificationMock.mockRejectedValue(new DOMException("Timed out", "TimeoutError"));
+    const logError = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
+    const response = await request(app).post("/repair-bookings").send(validRepairBookingInput());
+
+    expect(response.status).toBe(201);
+    expect(response.body.data.bookingReference).toBe(savedBooking.bookingReference);
+    expect(logError).toHaveBeenCalledWith(
+      "Owner repair booking notification failed after booking persistence",
+      undefined,
+      expect.objectContaining({ bookingId: savedBooking.id }),
+    );
+  });
+
+  it("logs unavailable owner notification configuration without failing the booking", async () => {
+    const savedBooking = persistedRepairBooking();
+    vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(savedBooking as never);
+    ownerRepairBookingNotificationMock.mockResolvedValue("not-configured");
+    const logError = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
+    const response = await request(app).post("/repair-bookings").send(validRepairBookingInput());
+
+    expect(response.status).toBe(201);
+    expect(response.body.data.bookingReference).toBe(savedBooking.bookingReference);
+    expect(logError).toHaveBeenCalledWith(
+      "Owner repair booking notification is not configured",
+      undefined,
+      expect.objectContaining({
+        bookingId: savedBooking.id,
+        bookingReference: savedBooking.bookingReference,
+      }),
+    );
+  });
+
+  it("returns a matching prior repair booking for an idempotency retry without notifying again", async () => {
+    const key = "repair-idempotency-key-123";
+    const prior = { ...persistedRepairBooking(), status: "CONFIRMED" };
+    const input = validRepairBookingInput();
+    const findUnique = vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue({
+      ...prior,
+      payloadHash: fingerprintRepairBookingPayload(input, null),
+      customerUserId: null,
+    } as never);
+    const create = vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(prior as never);
+
+    const response = await request(app)
+      .post("/repair-bookings")
+      .set("Idempotency-Key", key)
+      .send(validRepairBookingInput());
+
+    expect(response.status).toBe(201);
+    expect(response.body.data).toMatchObject({
+      id: prior.id,
+      bookingReference: prior.bookingReference,
+      status: "PENDING",
+    });
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { idempotencyKey: key },
+    }));
+    expect(findUnique.mock.calls[0]?.[0].where).toEqual({ idempotencyKey: key });
+    expect(response.body.data).not.toHaveProperty("payloadHash");
+    expect(response.body.data).not.toHaveProperty("customerUserId");
+    expect(create).not.toHaveBeenCalled();
+    expect(ownerRepairBookingNotificationMock).not.toHaveBeenCalled();
+  });
+
+  it("replays an idempotent booking after its appointment date has passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2100-01-15T00:00:00.000Z"));
+      const key = "repair-idempotency-key-123";
+      const prior = persistedRepairBooking();
+      const input = validRepairBookingInput();
+      const findUnique = vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue({
+        ...prior,
+        payloadHash: fingerprintRepairBookingPayload(input, null),
+        customerUserId: null,
+      } as never);
+      const create = vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(prior as never);
+
+      const response = await request(app)
+        .post("/repair-bookings")
+        .set("Idempotency-Key", key)
+        .send(input);
+
+      expect(response.status).toBe(201);
+      expect(response.body.data).toMatchObject({
+        id: prior.id,
+        bookingReference: prior.bookingReference,
+        status: "PENDING",
+      });
+      expect(findUnique).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      expect(ownerRepairBookingNotificationMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns the same booking for an idempotency key with different casing", async () => {
+    const key = "repair-idempotency-key-123";
+    const prior = persistedRepairBooking();
+    const input = validRepairBookingInput();
+    const findUnique = vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue({
+      ...prior,
+      payloadHash: fingerprintRepairBookingPayload(input, null),
+      customerUserId: null,
+    } as never);
+    const create = vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(prior as never);
+
+    const response = await request(app)
+      .post("/repair-bookings")
+      .set("Idempotency-Key", "REPAIR-IDEMPOTENCY-KEY-123")
+      .send(validRepairBookingInput());
+
+    expect(response.status).toBe(201);
+    expect(response.body.data).toMatchObject({
+      id: prior.id,
+      bookingReference: prior.bookingReference,
+    });
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { idempotencyKey: key },
+    }));
+    expect(create).not.toHaveBeenCalled();
+    expect(ownerRepairBookingNotificationMock).not.toHaveBeenCalled();
+  });
+
+  it("persists canonical lowercase idempotency keys", async () => {
+    vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue(null);
+    const create = vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(persistedRepairBooking() as never);
+
+    const response = await request(app)
+      .post("/repair-bookings")
+      .set("Idempotency-Key", "Repair-Key-ABCDEFGHI")
+      .send(validRepairBookingInput());
+
+    expect(response.status).toBe(201);
+    expect(create.mock.calls[0]?.[0].data).toMatchObject({
+      idempotencyKey: "repair-key-abcdefghi",
+      payloadHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
+
+  it("rejects an idempotency key reused with a different payload", async () => {
+    const key = "repair-idempotency-key-123";
+    const prior = persistedRepairBooking();
+    const originalInput = validRepairBookingInput();
+    const changedInput = { ...originalInput, repairIssue: "Battery damage" };
+    const findUnique = vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue({
+      ...prior,
+      payloadHash: fingerprintRepairBookingPayload(originalInput, null),
+      customerUserId: null,
+    } as never);
+    const create = vi.spyOn(prisma.repairBooking, "create").mockResolvedValue(prior as never);
+
+    const response = await request(app)
+      .post("/repair-bookings")
+      .set("Idempotency-Key", key)
+      .send(changedInput);
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { idempotencyKey: key },
+    }));
+    expect(create).not.toHaveBeenCalled();
+    expect(ownerRepairBookingNotificationMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { provider: "PostgreSQL", target: "repair_bookings_idempotency_key_key" },
+    { provider: "MySQL", target: ["idempotency_key"] },
+  ])("resolves concurrent idempotency creates using $provider constraint metadata", async ({ target }) => {
+    const key = "repair-idempotency-key-123";
+    const savedBooking = persistedRepairBooking();
+    const input = validRepairBookingInput();
+    const duplicate = {
+      ...savedBooking,
+      status: "CONFIRMED",
+      payloadHash: fingerprintRepairBookingPayload(input, null),
+      customerUserId: null,
+    };
+    const uniqueError = new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+      code: "P2002",
+      clientVersion: "test",
+      meta: { target },
+    });
+    vi.spyOn(prisma.repairBooking, "findUnique")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(duplicate as never);
+    const create = vi.spyOn(prisma.repairBooking, "create")
+      .mockResolvedValueOnce(savedBooking as never)
+      .mockRejectedValueOnce(uniqueError);
+
+    const [first, retry] = await Promise.all([
+      request(app).post("/repair-bookings").set("Idempotency-Key", key).send(input),
+      request(app).post("/repair-bookings").set("Idempotency-Key", key).send(input),
+    ]);
+
+    expect(first.status).toBe(201);
+    expect(retry.status).toBe(201);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(first.body.data.bookingReference).toBe(retry.body.data.bookingReference);
+    expect(retry.body.data.status).toBe("PENDING");
+    expect(retry.body.data).not.toHaveProperty("payloadHash");
+    expect(retry.body.data).not.toHaveProperty("customerUserId");
+    expect(ownerRepairBookingNotificationMock).toHaveBeenCalledOnce();
+  });
+
+  it("conflicts when concurrent requests use the same key with different payloads", async () => {
+    const key = "repair-idempotency-key-123";
+    const originalInput = validRepairBookingInput();
+    const conflictingInput = { ...originalInput, repairIssue: "Battery damage" };
+    const savedBooking = persistedRepairBooking();
+    const existing = {
+      ...savedBooking,
+      payloadHash: fingerprintRepairBookingPayload(originalInput, null),
+      customerUserId: null,
+    };
+    const uniqueError = new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+      code: "P2002",
+      clientVersion: "test",
+      meta: { target: "idempotency_key" },
+    });
+    vi.spyOn(prisma.repairBooking, "findUnique")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(existing as never);
+    vi.spyOn(prisma.repairBooking, "create")
+      .mockResolvedValueOnce(savedBooking as never)
+      .mockRejectedValueOnce(uniqueError);
+
+    const [original, conflicting] = await Promise.all([
+      request(app).post("/repair-bookings").set("Idempotency-Key", key).send(originalInput),
+      request(app).post("/repair-bookings").set("Idempotency-Key", key).send(conflictingInput),
+    ]);
+
+    expect(original.status).toBe(201);
+    expect(conflicting.status).toBe(409);
+    expect(conflicting.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+    expect(ownerRepairBookingNotificationMock).toHaveBeenCalledOnce();
+  });
+
   it("does not notify the owner when booking persistence fails", async () => {
     vi.spyOn(prisma.repairBooking, "create").mockRejectedValue(new Error("database write failed"));
 
@@ -294,7 +547,6 @@ describe("Repair booking backend", () => {
     const detailSelect = detailArgs.select;
     if (!detailSelect) throw new Error("Expected the detail lookup to select dashboard fields");
     expect(detailSelect).not.toHaveProperty("customerUserId");
-    expect(detailSelect).not.toHaveProperty("assigneeId");
   });
 
   it.each(["ADMIN", "FOUNDER"] as const)("supports paginated, filtered repair list access for %s", async role => {
@@ -326,6 +578,7 @@ describe("Repair booking backend", () => {
           { deviceModel: { contains: "Samsung" } },
         ]),
       }),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: expect.objectContaining({
         id: true,
         bookingReference: true,
@@ -374,6 +627,173 @@ describe("Repair booking backend", () => {
       .set("Cookie", `mobiedoor_session=${token}`)
       .send({ status: "CONFIRMED" });
     expect(response.status).toBe(403);
+  });
+
+  it.each(["STAFF", "ADMIN", "FOUNDER"] as const)("persists an active %s assignee with technician assignment atomically", async role => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession("admin-token", "ADMIN") as never);
+    vi.spyOn(prisma.repairBooking, "findUnique").mockResolvedValue({
+      id: "repair-1",
+      status: "TECHNICIAN_ASSIGNED",
+    } as never);
+    const callOrder: string[] = [];
+    const lockQueries: string[] = [];
+    const queryRaw = vi.fn(async (query: TemplateStringsArray, _assigneeId: string) => {
+      callOrder.push("lock-assignee");
+      lockQueries.push(query.join(" "));
+      return [{ id: "technician-1", role, is_active: true }];
+    });
+    const updateBooking = vi.fn(async () => {
+      callOrder.push("update-booking");
+      return { count: 1 };
+    });
+    const createActivity = vi.fn(async () => {
+      callOrder.push("write-audit");
+      return { id: "activity-1" };
+    });
+    const transaction = {
+      repairBooking: {
+        findFirst: vi.fn().mockResolvedValue({ id: "repair-1", status: "CONFIRMED", assigneeId: null }),
+        updateMany: updateBooking,
+      },
+      $queryRaw: queryRaw,
+      activityLog: { create: createActivity },
+    };
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction as never));
+
+    const response = await request(app)
+      .patch("/admin/repair-bookings/repair-1/status")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ status: "TECHNICIAN_ASSIGNED", assigneeId: "technician-1", expectedStatus: "CONFIRMED" });
+
+    expect(response.status).toBe(200);
+    expect(queryRaw).toHaveBeenCalledOnce();
+    expect(lockQueries[0]).toContain("SELECT id, role, is_active");
+    expect(lockQueries[0]).toContain("FOR UPDATE");
+    expect(queryRaw.mock.calls[0]?.[1]).toBe("technician-1");
+    expect(updateBooking).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "TECHNICIAN_ASSIGNED", assigneeId: "technician-1" }),
+    }));
+    expect(createActivity).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        userId: "repair-user",
+        action: "UPDATE_STATUS",
+        entity: "REPAIR_BOOKING",
+        entityId: "repair-1",
+        metadata: expect.objectContaining({
+          previousStatus: "CONFIRMED",
+          newStatus: "TECHNICIAN_ASSIGNED",
+          administratorId: "repair-user",
+          assignedTechnicianId: "technician-1",
+        }),
+      }),
+    }));
+    expect(callOrder).toEqual(["lock-assignee", "update-booking", "write-audit"]);
+  });
+
+  it.each([
+    { description: "missing", lockedRows: [] },
+    { description: "inactive", lockedRows: [{ id: "technician-1", role: "STAFF", is_active: false }] },
+    { description: "inactive-mysql-boolean", lockedRows: [{ id: "technician-1", role: "STAFF", is_active: 0 }] },
+    { description: "disallowed-role", lockedRows: [{ id: "technician-1", role: "CUSTOMER", is_active: true }] },
+  ])("rejects $description technician assignment", async ({ lockedRows }) => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession("admin-token", "ADMIN") as never);
+    const queryRaw = vi.fn(async (_query: TemplateStringsArray, _assigneeId: string) => lockedRows);
+    const updateBooking = vi.fn();
+    const createActivity = vi.fn();
+    const transaction = {
+      repairBooking: {
+        findFirst: vi.fn().mockResolvedValue({ id: "repair-1", status: "CONFIRMED", assigneeId: null }),
+        updateMany: updateBooking,
+      },
+      $queryRaw: queryRaw,
+      activityLog: { create: createActivity },
+    };
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction as never));
+
+    const response = await request(app)
+      .patch("/admin/repair-bookings/repair-1/status")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ status: "TECHNICIAN_ASSIGNED", assigneeId: "technician-1" });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("INVALID_ASSIGNEE");
+    expect(queryRaw).toHaveBeenCalledOnce();
+    expect(updateBooking).not.toHaveBeenCalled();
+    expect(createActivity).not.toHaveBeenCalled();
+  });
+
+  it("rejects technician assignment when no assignee is supplied", async () => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession("admin-token", "ADMIN") as never);
+    const queryRaw = vi.fn();
+    const updateBooking = vi.fn();
+    const transaction = {
+      repairBooking: {
+        findFirst: vi.fn().mockResolvedValue({ id: "repair-1", status: "CONFIRMED", assigneeId: null }),
+        updateMany: updateBooking,
+      },
+      $queryRaw: queryRaw,
+      activityLog: { create: vi.fn() },
+    };
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction as never));
+
+    const response = await request(app)
+      .patch("/admin/repair-bookings/repair-1/status")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ status: "TECHNICIAN_ASSIGNED" });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("INVALID_ASSIGNEE");
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(updateBooking).not.toHaveBeenCalled();
+  });
+
+  it("preserves an existing assignee when moving an assigned booking forward", async () => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession("admin-token", "ADMIN") as never);
+    const transaction = {
+      repairBooking: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "repair-1",
+          status: "TECHNICIAN_ASSIGNED",
+          assigneeId: "technician-1",
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      activityLog: { create: vi.fn().mockResolvedValue({ id: "activity-1" }) },
+    };
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction as never));
+
+    const response = await request(app)
+      .patch("/admin/repair-bookings/repair-1/status")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ status: "IN_PROGRESS", expectedStatus: "TECHNICIAN_ASSIGNED" });
+
+    expect(response.status).toBe(200);
+    expect(transaction.repairBooking.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.not.objectContaining({ assigneeId: expect.anything() }),
+    }));
+  });
+
+  it("rejects an assignee supplied for a status other than technician assignment", async () => {
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession("admin-token", "ADMIN") as never);
+    const updateBooking = vi.fn();
+    const transaction = {
+      repairBooking: {
+        findFirst: vi.fn().mockResolvedValue({ id: "repair-1", status: "PENDING", assigneeId: null }),
+        updateMany: updateBooking,
+      },
+      $queryRaw: vi.fn(),
+      activityLog: { create: vi.fn() },
+    };
+    vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction as never));
+
+    const response = await request(app)
+      .patch("/admin/repair-bookings/repair-1/status")
+      .set("Cookie", "mobiedoor_session=admin-token")
+      .send({ status: "CONFIRMED", assigneeId: "technician-1" });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("INVALID_ASSIGNEE");
+    expect(transaction.$queryRaw).not.toHaveBeenCalled();
+    expect(updateBooking).not.toHaveBeenCalled();
   });
 
   it("allows founder status updates and rejects invalid transitions", async () => {
@@ -524,13 +944,94 @@ describe("Repair booking backend", () => {
             { repairIssue: { contains: "MB-RP-123" } },
           ]),
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: MAX_REPAIR_BOOKING_EXPORT_ROWS + 1,
       });
       expect(query).not.toHaveProperty("skip");
-      expect(query).not.toHaveProperty("take");
       expect(query?.select).not.toHaveProperty("id");
       expect(query?.select).not.toHaveProperty("adminNotes");
     }
+  });
+
+  it("allows exports at the row limit and rejects larger exports before serialization", async () => {
+    const token = "admin-export-limit-token";
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession(token, "ADMIN") as never);
+    const booking = {
+      bookingReference: "MB-RP-1234567890ABCDEF",
+      customerName: "Boundary Customer",
+      phoneNumber: "9876543210",
+      deviceBrand: "Samsung",
+      deviceModel: "Galaxy S21",
+      repairIssue: "Screen damage",
+      issueDescription: null,
+      customerAddress: "12 Example Road",
+      preferredAppointmentDate: new Date("2099-01-15T00:00:00.000Z"),
+      preferredAppointmentTime: "10:30",
+      status: "PENDING",
+      createdAt: new Date("2026-12-25T10:00:00.000Z"),
+      updatedAt: new Date("2026-12-25T11:00:00.000Z"),
+    };
+    const findMany = vi.spyOn(prisma.repairBooking, "findMany");
+
+    findMany.mockResolvedValue(Array.from({ length: MAX_REPAIR_BOOKING_EXPORT_ROWS }, () => booking) as never);
+    const atLimit = await request(app)
+      .get("/admin/repair-bookings/export?format=csv")
+      .set("Cookie", `mobiedoor_session=${token}`);
+    expect(atLimit.status).toBe(200);
+    expect(findMany.mock.calls[0]?.[0]).toMatchObject({ take: MAX_REPAIR_BOOKING_EXPORT_ROWS + 1 });
+
+    findMany.mockResolvedValue(Array.from({ length: MAX_REPAIR_BOOKING_EXPORT_ROWS + 1 }, () => booking) as never);
+    const overLimit = await request(app)
+      .get("/admin/repair-bookings/export?format=xlsx")
+      .set("Cookie", `mobiedoor_session=${token}`);
+    expect(overLimit.status).toBe(413);
+    expect(overLimit.body.error.code).toBe("EXPORT_LIMIT_EXCEEDED");
+    expect(overLimit.body.error.message).toContain(`${MAX_REPAIR_BOOKING_EXPORT_ROWS} records`);
+    expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes XML-forbidden controls while preserving Unicode and valid XLSX structure", async () => {
+    const token = "admin-export-xml-token";
+    vi.spyOn(prisma.session, "findUnique").mockResolvedValue(authenticatedSession(token, "ADMIN") as never);
+    const invalidControls = "\u0000\u0001\u0008\u000B\u000C\u001F";
+    vi.spyOn(prisma.repairBooking, "findMany").mockResolvedValue([{
+      bookingReference: "MB-RP-1234567890ABCDEF",
+      customerName: `Zoë 李 🚲${invalidControls} & <Repair>`,
+      phoneNumber: "9876543210",
+      deviceBrand: "Samsung",
+      deviceModel: "Galaxy S21",
+      repairIssue: "Screen damage",
+      issueDescription: null,
+      customerAddress: "12 Example Road",
+      preferredAppointmentDate: new Date("2099-01-15T00:00:00.000Z"),
+      preferredAppointmentTime: "10:30",
+      status: "PENDING",
+      createdAt: new Date("2026-12-25T10:00:00.000Z"),
+      updatedAt: new Date("2026-12-25T11:00:00.000Z"),
+    }] as never);
+
+    const response = await request(app)
+      .get("/admin/repair-bookings/export?format=xlsx")
+      .set("Cookie", `mobiedoor_session=${token}`)
+      .buffer()
+      .parse(xlsxResponseParser);
+
+    expect(response.status).toBe(200);
+    const archive = unzipSync(response.body as Buffer);
+    expect(Object.keys(archive).sort()).toEqual([
+      "[Content_Types].xml",
+      "_rels/.rels",
+      "xl/_rels/workbook.xml.rels",
+      "xl/workbook.xml",
+      "xl/worksheets/sheet1.xml",
+    ]);
+    const worksheet = strFromU8(archive["xl/worksheets/sheet1.xml"]!);
+    expect(worksheet).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/u);
+    expect(worksheet).toContain("Zoë 李 🚲");
+    expect(worksheet).toContain("&amp; &lt;Repair&gt;");
+    expect(worksheet).toMatch(/<worksheet\b[^>]*><sheetData>[\s\S]*<\/sheetData><\/worksheet>$/u);
+    expect(worksheet.match(/<row\b/g)?.length).toBe(2);
+    expect(worksheet.match(/<\/row>/g)?.length).toBe(2);
   });
 
   it.each(["STAFF", "CUSTOMER"] as const)("denies %s access to Repair exports", async role => {

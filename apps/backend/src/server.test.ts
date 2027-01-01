@@ -9,11 +9,12 @@ import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 import { strFromU8, unzipSync } from "fflate";
-import { app, generateCloudinarySignature, getCloudinaryErrorDetails, getDatabaseUnavailableCode, isCloudinaryImageUrl, isProductInventoryHistoryConstraintError, isTransientPrismaReadError, retryPrismaRead } from "./server.js";
+import { app, generateCloudinarySignature, getCloudinaryErrorDetails, getDatabaseUnavailableCode, getReadinessTablesQuery, isCloudinaryImageUrl, isProductInventoryHistoryConstraintError, isTransientPrismaReadError, retryPrismaRead } from "./server.js";
 import { hashPassword } from "./auth.js";
 import { assertLocalDevelopmentDatabaseUrl, config } from "./config.js";
 import { prisma } from "./lib/prisma.js";
 import { ResendApiError } from "./inquiry-notifications.js";
+import { MAX_ENQUIRY_EXPORT_ROWS } from "./enquiry-export.js";
 
 const { ownerInquiryNotificationMock } = vi.hoisted(() => ({
   ownerInquiryNotificationMock: vi.fn(),
@@ -69,12 +70,13 @@ function mockLoginTransaction(user: {
   isActive: boolean;
 }) {
   const createSession = vi.fn().mockResolvedValue({ id: "session-1" });
+  const queryRaw = vi.fn().mockResolvedValue([user]);
   const transaction = {
-    $queryRaw: vi.fn().mockResolvedValue([user]),
+    $queryRaw: queryRaw,
     session: { create: createSession },
   } as unknown as Prisma.TransactionClient;
   const transactionSpy = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transaction));
-  return { createSession, transactionSpy };
+  return { createSession, queryRaw, transactionSpy };
 }
 
 function authenticatedSession(token: string, user: { id: string; name: string; email: string; role: string }) {
@@ -116,6 +118,8 @@ function runCorsPreflightScenario(
     CLOUDINARY_CLOUD_NAME: "test-cloud",
     CLOUDINARY_API_KEY: "test-key",
     CLOUDINARY_API_SECRET: "test-secret",
+    RESEND_API_KEY: "test-resend-key",
+    INQUIRY_NOTIFICATION_FROM: "notifications@example.test",
     DOTENV_CONFIG_PATH: join(tmpdir(), `mobiedoor-cors-missing-${process.pid}.env`),
     PORT: "4000",
     TRUST_PROXY: "0",
@@ -353,6 +357,13 @@ describe("public API security and contracts", () => {
     }
   });
 
+  it.each([
+    ["mysql", "DATABASE()"],
+    ["postgresql", "current_schema()"],
+  ] as const)("builds a %s-compatible readiness table query", (provider, schemaFunction) => {
+    expect(getReadinessTablesQuery(provider).sql).toContain(schemaFunction);
+  });
+
   it("does not report Sell Mobile as ready when its database schema is missing", async () => {
     const query = vi.spyOn(prisma, "$queryRaw")
       .mockResolvedValueOnce([{ value: 1 }] as never)
@@ -415,8 +426,14 @@ describe("public API security and contracts", () => {
   it("rejects remote development databases while permitting local MySQL", () => {
     expect(() => assertLocalDevelopmentDatabaseUrl("mysql://user:password@localhost:3306/mobiedoor_dev"))
       .not.toThrow();
+    expect(() => assertLocalDevelopmentDatabaseUrl("postgres://user:password@127.0.0.1:5432/mobiedoor_dev"))
+      .not.toThrow();
+    expect(() => assertLocalDevelopmentDatabaseUrl("postgresql://user:password@[::1]:5432/mobiedoor_dev"))
+      .not.toThrow();
     expect(() => assertLocalDevelopmentDatabaseUrl("mysql://user:password@production.example:3306/mobiedoor"))
-      .toThrow("Development DATABASE_URL must target a local MySQL database.");
+      .toThrow("Development DATABASE_URL must target a local MySQL or PostgreSQL database.");
+    expect(() => assertLocalDevelopmentDatabaseUrl("sqlite://localhost/mobiedoor"))
+      .toThrow("Development DATABASE_URL must be a valid local MySQL or PostgreSQL connection URL.");
   });
 
   it("returns a published-product collection envelope", async () => {
@@ -782,7 +799,7 @@ describe("public API security and contracts", () => {
       updatedAt: new Date(),
     };
     const lookup = vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce(legacyUser as never);
-    const { createSession, transactionSpy } = mockLoginTransaction(legacyUser);
+    const { createSession, queryRaw, transactionSpy } = mockLoginTransaction(legacyUser);
 
     try {
       const response = await request(app).post("/auth/login").send({
@@ -796,6 +813,8 @@ describe("public API security and contracts", () => {
         email: legacyUser.email,
         role: "CUSTOMER",
       });
+      expect(queryRaw.mock.calls[0]?.[0].join(" ")).toContain('password_hash AS "passwordHash"');
+      expect(queryRaw.mock.calls[0]?.[0].join(" ")).toContain('is_active AS "isActive"');
       expect(lookup).toHaveBeenCalledWith({ where: { email: "customer@example.test" } });
       expect(createSession).toHaveBeenCalledOnce();
     } finally {
@@ -1020,6 +1039,7 @@ describe("public API security and contracts", () => {
         findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
         update: updateUser,
       },
+      $queryRaw: vi.fn().mockResolvedValue([{ role: "STAFF", isActive: true }]),
       session: { deleteMany: revokeSessions },
       activityLog: { create: transactionActivity },
     } as unknown as Prisma.TransactionClient;
@@ -1088,6 +1108,7 @@ describe("public API security and contracts", () => {
             };
           }),
         },
+        $queryRaw: vi.fn().mockResolvedValue([{ role: "STAFF", isActive: true }]),
         session: {
           deleteMany: vi.fn().mockRejectedValue(new Error("Revocation failed.")),
         },
@@ -1313,6 +1334,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
         update: updateUser,
       },
+      $queryRaw: vi.fn().mockResolvedValue([{ role: "STAFF", isActive: true }]),
       session: { deleteMany: vi.fn() },
       activityLog: { create: transactionActivity },
     } as unknown as Prisma.TransactionClient;
@@ -1468,6 +1490,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
         findUnique: vi.fn().mockResolvedValue({ role: "STAFF", isActive: true }),
         update: transactionUpdate,
       },
+      $queryRaw: vi.fn().mockResolvedValue([{ role: "STAFF", isActive: true }]),
       session: { deleteMany: transactionSessions },
       activityLog: { create: transactionAudit },
     } as unknown as Prisma.TransactionClient;
@@ -1508,6 +1531,233 @@ describe("Founder role, enquiry export, and account deactivation", () => {
     }
   });
 
+  it("surfaces customer-promotion activity-write failure from its transaction", async () => {
+    const token = "customer-promotion-audit-failure-token";
+    const targetUserId = "customer-promotion-audit-target";
+    const actorId = "customer-promotion-audit-admin";
+    const session = authenticatedSession(token, {
+      id: actorId,
+      name: "Admin",
+      email: "admin@example.test",
+      role: "ADMIN",
+    });
+    const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(session as never);
+    const auditError = new Error("audit write failed");
+    const rootAudit = vi.spyOn(prisma.activityLog, "create").mockRejectedValue(auditError as never);
+    const operationOrder: string[] = [];
+    const transactionUpdate = vi.fn(async () => {
+      operationOrder.push("update-role");
+      return {
+        id: targetUserId,
+        name: "Customer",
+        email: "customer@example.test",
+        role: "STAFF",
+        isActive: true,
+        createdAt: new Date(),
+      };
+    });
+    const transactionAudit = vi.fn(async () => {
+      operationOrder.push("write-audit");
+      throw auditError;
+    });
+    const transactionClient = {
+      $queryRaw: vi.fn().mockResolvedValue([{ role: "CUSTOMER", isActive: 1 }]),
+      user: { update: transactionUpdate },
+      activityLog: { create: transactionAudit },
+      session: { deleteMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+    const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
+
+    try {
+      const response = await request(app)
+        .patch(`/admin/staff/${targetUserId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ role: "STAFF" });
+
+      expect(response.status).toBe(500);
+      expect(response.body.error.code).toBe("INTERNAL_ERROR");
+      expect(JSON.stringify(response.body)).not.toContain("audit write failed");
+      expect(transaction).toHaveBeenCalledOnce();
+      expect(transactionUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { role: "STAFF" } }));
+      expect(transactionAudit).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          userId: actorId,
+          action: "UPDATE",
+          entity: "STAFF",
+          entityId: targetUserId,
+          metadata: { fields: ["role"] },
+        }),
+      }));
+      expect(operationOrder).toEqual(["update-role", "write-audit"]);
+      expect(rootAudit).not.toHaveBeenCalled();
+    } finally {
+      authLookup.mockRestore();
+      rootAudit.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
+  it("locks and validates the customer row before promotion, then updates and audits in that transaction", async () => {
+    const token = "customer-promotion-lock-token";
+    const targetUserId = "customer-promotion-lock-target";
+    const actorId = "customer-promotion-lock-admin";
+    const session = authenticatedSession(token, {
+      id: actorId,
+      name: "Admin",
+      email: "admin@example.test",
+      role: "ADMIN",
+    });
+    const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(session as never);
+    const operationOrder: string[] = [];
+    const lockSql: string[] = [];
+    const queryRaw = vi.fn(async (query: TemplateStringsArray, _userId: string) => {
+      operationOrder.push("locked-role-and-active-read");
+      lockSql.push(query.join(" "));
+      return [{ role: "CUSTOMER", isActive: 1 }];
+    });
+    const transactionLookup = vi.fn();
+    const updateUser = vi.fn(async () => {
+      operationOrder.push("update-role");
+      return {
+        id: targetUserId,
+        name: "Customer",
+        email: "customer@example.test",
+        role: "STAFF",
+        isActive: true,
+        createdAt: new Date(),
+      };
+    });
+    const transactionAudit = vi.fn(async () => {
+      operationOrder.push("write-audit");
+      return {};
+    });
+    const rootUpdate = vi.spyOn(prisma.user, "update").mockRejectedValue(new Error("root update must not be used"));
+    const rootAudit = vi.spyOn(prisma.activityLog, "create").mockRejectedValue(new Error("root audit must not be used"));
+    const transactionClient = {
+      $queryRaw: queryRaw,
+      user: { findUnique: transactionLookup, update: updateUser },
+      activityLog: { create: transactionAudit },
+      session: { deleteMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+    const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
+
+    try {
+      const response = await request(app)
+        .patch(`/admin/staff/${targetUserId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ role: "STAFF" });
+
+      expect(response.status).toBe(200);
+      expect(queryRaw).toHaveBeenCalledOnce();
+      expect(queryRaw.mock.calls[0]?.[1]).toBe(targetUserId);
+      expect(lockSql[0]).toContain("SELECT role, is_active");
+      expect(lockSql[0]).toContain("FOR UPDATE");
+      expect(transactionLookup).not.toHaveBeenCalled();
+      expect(operationOrder).toEqual(["locked-role-and-active-read", "update-role", "write-audit"]);
+      expect(updateUser).toHaveBeenCalledWith(expect.objectContaining({ data: { role: "STAFF" } }));
+      expect(transactionAudit).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          userId: actorId,
+          action: "UPDATE",
+          entity: "STAFF",
+          entityId: targetUserId,
+          metadata: { fields: ["role"] },
+        }),
+      }));
+      expect(transaction).toHaveBeenCalledOnce();
+      expect(rootUpdate).not.toHaveBeenCalled();
+      expect(rootAudit).not.toHaveBeenCalled();
+    } finally {
+      authLookup.mockRestore();
+      rootUpdate.mockRestore();
+      rootAudit.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
+  it("preserves Admin promotion restrictions after locking the customer row", async () => {
+    const token = "customer-promotion-admin-restriction-token";
+    const targetUserId = "customer-promotion-admin-restriction-target";
+    const session = authenticatedSession(token, {
+      id: "customer-promotion-admin",
+      name: "Admin",
+      email: "admin@example.test",
+      role: "ADMIN",
+    });
+    const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(session as never);
+    const queryRaw = vi.fn(async (_query: TemplateStringsArray, _userId: string) => [
+      { role: "CUSTOMER", isActive: true },
+    ]);
+    const updateUser = vi.fn();
+    const transactionAudit = vi.fn();
+    const transactionClient = {
+      $queryRaw: queryRaw,
+      user: { update: updateUser },
+      activityLog: { create: transactionAudit },
+      session: { deleteMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+    const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
+
+    try {
+      const response = await request(app)
+        .patch(`/admin/staff/${targetUserId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ role: "ADMIN" });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe("ADMIN_ROLE_ASSIGNMENT_FORBIDDEN");
+      expect(queryRaw).toHaveBeenCalledOnce();
+      expect(updateUser).not.toHaveBeenCalled();
+      expect(transactionAudit).not.toHaveBeenCalled();
+    } finally {
+      authLookup.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
+  it("rejects promotion of an inactive customer from the locked row state", async () => {
+    const token = "inactive-customer-promotion-lock-token";
+    const targetUserId = "inactive-customer-promotion-lock-target";
+    const session = authenticatedSession(token, {
+      id: "inactive-customer-promotion-admin",
+      name: "Admin",
+      email: "admin@example.test",
+      role: "ADMIN",
+    });
+    const authLookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(session as never);
+    const lockSql: string[] = [];
+    const queryRaw = vi.fn(async (query: TemplateStringsArray, _userId: string) => {
+      lockSql.push(query.join(" "));
+      return [{ role: "CUSTOMER", isActive: 0 }];
+    });
+    const updateUser = vi.fn();
+    const transactionAudit = vi.fn();
+    const transactionClient = {
+      $queryRaw: queryRaw,
+      user: { update: updateUser },
+      activityLog: { create: transactionAudit },
+      session: { deleteMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+    const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
+
+    try {
+      const response = await request(app)
+        .patch(`/admin/staff/${targetUserId}`)
+        .set("Cookie", `mobiedoor_session=${token}`)
+        .send({ role: "STAFF" });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("INACTIVE_CUSTOMER_CANNOT_BE_PROMOTED");
+      expect(lockSql[0]).toContain("SELECT role, is_active");
+      expect(lockSql[0]).toContain("FOR UPDATE");
+      expect(updateUser).not.toHaveBeenCalled();
+      expect(transactionAudit).not.toHaveBeenCalled();
+    } finally {
+      authLookup.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
   it("protects Founder accounts and the last active administrator from staff-management changes", async () => {
     const token = "staff-protection-admin-token";
     const session = authenticatedSession(token, {
@@ -1536,7 +1786,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
     const transaction = vi.spyOn(prisma, "$transaction").mockImplementation(async callback => callback(transactionClient));
 
     try {
-      findUser.mockResolvedValueOnce({ role: "FOUNDER", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "FOUNDER", isActive: true }]);
       const founderUpdate = await request(app).patch("/admin/staff/protected-founder")
         .set("Cookie", `mobiedoor_session=${token}`)
         .send({ isActive: false });
@@ -1550,7 +1800,7 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(founderDelete.body.error.code).toBe("FOUNDER_PROTECTED");
       expect(queryActivePrivilegedUsers).not.toHaveBeenCalled();
 
-      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "ADMIN", isActive: true }]);
       const lastAdminUpdate = await request(app).patch("/admin/staff/last-admin")
         .set("Cookie", `mobiedoor_session=${token}`)
         .send({ isActive: false });
@@ -1563,16 +1813,17 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       expect(lastAdminDelete.status).toBe(409);
       expect(lastAdminDelete.body.error.code).toBe("LAST_ACTIVE_ADMIN");
       expect(queryActivePrivilegedUsers).toHaveBeenCalledTimes(2);
+      expect(queryRaw.mock.calls.some(([query]) => query.join("").includes('is_active AS "isActive"'))).toBe(true);
       expect(updateUser).not.toHaveBeenCalled();
 
-      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "ADMIN", isActive: true }]);
       const selfDemotion = await request(app).patch(`/admin/staff/${session.userId}`)
         .set("Cookie", `mobiedoor_session=${token}`)
         .send({ role: "STAFF" });
       expect(selfDemotion.status).toBe(403);
       expect(selfDemotion.body.error.code).toBe("SELF_ROLE_CHANGE_FORBIDDEN");
 
-      findUser.mockResolvedValueOnce({ role: "ADMIN", isActive: true });
+      queryLockedAccount.mockResolvedValueOnce([{ role: "ADMIN", isActive: true }]);
       queryActivePrivilegedUsers.mockResolvedValueOnce([{ id: "active-admin-a" }, { id: "active-admin-b" }]);
       const selfDeactivation = await request(app).patch(`/admin/staff/${session.userId}`)
         .set("Cookie", `mobiedoor_session=${token}`)
@@ -1620,10 +1871,10 @@ describe("Founder role, enquiry export, and account deactivation", () => {
             { message: { contains: "Export" } },
           ]),
         }),
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: MAX_ENQUIRY_EXPORT_ROWS + 1,
       }));
       expect(findContacts.mock.calls[0][0]).not.toHaveProperty("skip");
-      expect(findContacts.mock.calls[0][0]).not.toHaveProperty("take");
 
       const staffToken = "contact-export-staff-token";
       lookup.mockResolvedValueOnce(authenticatedSession(staffToken, {
@@ -1798,10 +2049,10 @@ describe("Founder role, enquiry export, and account deactivation", () => {
               status: "RESOLVED",
               OR: testCase.expectedSearchFields.map(field => ({ [field]: { contains: "Needle" } })),
             },
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: MAX_ENQUIRY_EXPORT_ROWS + 1,
           });
           expect(query).not.toHaveProperty("skip");
-          expect(query).not.toHaveProperty("take");
         }
       }
     } finally {
@@ -1809,6 +2060,46 @@ describe("Founder role, enquiry export, and account deactivation", () => {
       findContacts.mockRestore();
       findTradeIns.mockRestore();
       findPartnerships.mockRestore();
+    }
+  });
+
+  it("accepts enquiry exports at the row limit and rejects larger results", async () => {
+    const token = "enquiry-export-limit-token";
+    const adminSession = authenticatedSession(token, {
+      id: "enquiry-export-limit-admin",
+      name: "Admin",
+      email: "admin@example.test",
+      role: "ADMIN",
+    });
+    const lookup = vi.spyOn(prisma.session, "findUnique").mockResolvedValue(adminSession as never);
+    const row = {
+      id: "enquiry-export-limit-row",
+      name: "Sample",
+      email: "sample@example.test",
+      phoneNumber: "555-0100",
+      message: "Sample",
+      createdAt: new Date("2026-03-01T10:30:00.000Z"),
+      status: "NEW",
+      adminNotes: null,
+    };
+    const findContacts = vi.spyOn(prisma.contactEnquiry, "findMany")
+      .mockResolvedValue(Array.from({ length: MAX_ENQUIRY_EXPORT_ROWS }, () => row) as never);
+
+    try {
+      const atLimit = await request(app).get("/admin/enquiries/export?format=csv")
+        .set("Cookie", `mobiedoor_session=${token}`);
+      expect(atLimit.status).toBe(200);
+
+      findContacts.mockResolvedValue(Array.from({ length: MAX_ENQUIRY_EXPORT_ROWS + 1 }, () => row) as never);
+      const overLimit = await request(app).get("/admin/enquiries/export?format=xlsx")
+        .set("Cookie", `mobiedoor_session=${token}`);
+      expect(overLimit.status).toBe(413);
+      expect(overLimit.body.error.code).toBe("EXPORT_LIMIT_EXCEEDED");
+      expect(findContacts).toHaveBeenCalledWith(expect.objectContaining({ take: MAX_ENQUIRY_EXPORT_ROWS + 1 }));
+      expect(findContacts).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+      findContacts.mockRestore();
     }
   });
 

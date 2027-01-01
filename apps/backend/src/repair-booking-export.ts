@@ -1,4 +1,7 @@
 import { strToU8, zipSync } from "fflate";
+import { escapeXmlText } from "./xml-escape.js";
+
+export const MAX_REPAIR_BOOKING_EXPORT_ROWS = 1_000;
 
 export type RepairBookingExportRow = {
   bookingReference: string;
@@ -62,16 +65,6 @@ export function createRepairBookingCsv(bookings: readonly RepairBookingExportRow
   return `\ufeff${rowsToValues(bookings).map(row => row.map(csvCell).join(",")).join("\r\n")}`;
 }
 
-function escapeXml(value: string) {
-  return value.replace(/[&<>"']/g, character => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\"": "&quot;",
-    "'": "&apos;",
-  })[character] ?? character);
-}
-
 function columnName(index: number) {
   let name = "";
   for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) {
@@ -84,7 +77,7 @@ export function createRepairBookingXlsx(bookings: readonly RepairBookingExportRo
   const data = rowsToValues(bookings);
   const sheetRows = data.map((row, rowIndex) => {
     const cells = row.map((value, columnIndex) =>
-      `<c r="${columnName(columnIndex)}${rowIndex + 1}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`,
+      `<c r="${columnName(columnIndex)}${rowIndex + 1}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(value)}</t></is></c>`,
     ).join("");
     return `<row r="${rowIndex + 1}">${cells}</row>`;
   }).join("");

@@ -1,4 +1,7 @@
 import { strToU8, zipSync } from "fflate";
+import { escapeXmlText } from "./xml-escape.js";
+
+export const MAX_ENQUIRY_EXPORT_ROWS = 1_000;
 
 export const ENQUIRY_EXPORT_HEADERS = [
   "ID",
@@ -19,18 +22,6 @@ export const ENQUIRY_EXPORT_HEADERS = [
 ] as const;
 
 export type EnquiryExportRow = Record<string, string | number>;
-
-function escapeXml(value: string | number) {
-  return String(value)
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "")
-    .replace(/[&<>"']/gu, character => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&apos;",
-    })[character]!);
-}
 
 function columnName(index: number) {
   let name = "";
@@ -62,7 +53,7 @@ export function createEnquiryXlsx(rows: readonly EnquiryExportRow[]) {
   const sheetRows = data.map((row, rowIndex) => {
     const cells = row.map((value, columnIndex) => {
       const reference = `${columnName(columnIndex)}${rowIndex + 1}`;
-      return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+      return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(value)}</t></is></c>`;
     }).join("");
     return `<row r="${rowIndex + 1}">${cells}</row>`;
   }).join("");

@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { resolveDeploymentEnvironment, resolveFrontendOrigins } from "./frontend-origins.js";
+import { assertLocalDevelopmentDatabaseUrl as assertSharedLocalDevelopmentDatabaseUrl, parseDatabaseUrl } from "./database-url-validation.js";
+import { resolveNotificationSettings } from "./notification-config.js";
 
 const nodeEnv = process.env.NODE_ENV ?? "development";
 if (!["development", "test", "production"].includes(nodeEnv)) {
@@ -30,17 +32,7 @@ function parseTrustProxy(value: string | undefined): false | number {
 }
 
 export function assertLocalDevelopmentDatabaseUrl(value: string) {
-  let hostname: string;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "mysql:") throw new Error();
-    hostname = url.hostname.toLowerCase();
-  } catch {
-    throw new Error("Development DATABASE_URL must be a valid local MySQL connection URL.");
-  }
-  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname)) {
-    throw new Error("Development DATABASE_URL must target a local MySQL database.");
-  }
+  return assertSharedLocalDevelopmentDatabaseUrl(value);
 }
 
 const msg91AuthKey = process.env.MSG91_AUTH_KEY?.trim();
@@ -57,6 +49,7 @@ if (Boolean(msg91AuthKey) !== Boolean(msg91OtpTemplateId)) {
 }
 const databaseUrl = isProduction ? required("DATABASE_URL") : process.env.DATABASE_URL;
 const frontendUrl = isProduction ? required("FRONTEND_URL") : (process.env.FRONTEND_URL ?? "http://localhost:5173");
+const notificationSettings = resolveNotificationSettings(process.env);
 const deploymentEnvironment = resolveDeploymentEnvironment(nodeEnv, process.env.DEPLOYMENT_ENV, frontendUrl);
 if (nodeEnv === "development" && databaseUrl) assertLocalDevelopmentDatabaseUrl(databaseUrl);
 const { frontendUrl: parsedFrontendUrl, frontendOrigins } = resolveFrontendOrigins(
@@ -65,13 +58,20 @@ const { frontendUrl: parsedFrontendUrl, frontendOrigins } = resolveFrontendOrigi
   isProduction,
   process.env.FRONTEND_ALLOWED_ORIGINS,
 );
-if (isProduction && databaseUrl && !databaseUrl.startsWith("mysql://")) {
-  throw new Error("DATABASE_URL must be a MySQL connection URL in production.");
+if (
+  isProduction &&
+  databaseUrl &&
+  !/^(mysql|postgres|postgresql):\/\//i.test(databaseUrl)
+) {
+  throw new Error("DATABASE_URL must be a valid database connection URL in production.");
 }
+
+const databaseProvider = databaseUrl ? parseDatabaseUrl(databaseUrl).provider : "mysql";
 
 export const config = {
   isProduction,
   deploymentEnvironment,
+  databaseProvider,
   msg91AuthKey,
   msg91OtpTemplateId,
   databaseUrl,
@@ -83,8 +83,9 @@ export const config = {
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY?.trim(),
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET?.trim(),
-  resendApiKey: process.env.RESEND_API_KEY?.trim(),
-  inquiryNotificationFrom: process.env.INQUIRY_NOTIFICATION_FROM?.trim(),
+  resendApiKey: notificationSettings.apiKey,
+  inquiryNotificationFrom: notificationSettings.from,
+  repairBookingNotificationEmail: notificationSettings.repairBookingRecipient,
   sellMobileAiEndpoint: aiMarketValuationEndpoint,
   sellMobileAiApiKey: aiMarketValuationApiKey,
   sellMobileAiModel: aiMarketValuationModel,

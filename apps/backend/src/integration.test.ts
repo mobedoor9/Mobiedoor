@@ -97,6 +97,27 @@ if (!testDatabaseUrl) {
     return user;
   }
 
+  async function createRepairBooking(suffix: string) {
+    const bookingReference = `MB-RP-${Date.now().toString(36)}-${suffix.slice(0, 5)}-${Math.random().toString(36).slice(2, 10)}`;
+    const booking = await prisma.repairBooking.create({
+      data: {
+        bookingReference,
+        customerName: `${fixturePrefix} Repair Customer`,
+        phoneNumber: "9876543210",
+        deviceBrand: "Integration Test",
+        deviceModel: "Concurrency Fixture",
+        repairIssue: "Screen damage",
+        issueDescription: "Controlled integration-test booking.",
+        customerAddress: "Integration Test Address",
+        preferredAppointmentDate: new Date("2099-01-15T00:00:00.000Z"),
+        preferredAppointmentTime: "10:30",
+        status: "CONFIRMED",
+      },
+    });
+    fixtureIds.repairBookingIds.push(booking.id);
+    return booking;
+  }
+
   async function cleanupPasswordTestUser(userId: string) {
     const userFixtureIds: IntegrationFixtureIds = {
       productIds: [],
@@ -702,6 +723,17 @@ if (!testDatabaseUrl) {
           where: { id: users.customer.id },
           select: { name: true, email: true, role: true },
         })).toEqual({ name: `${fixturePrefix} Customer`, email: users.customer.email, role: "ADMIN" });
+        const promotionActivity = await prisma.activityLog.findFirst({
+          where: { userId: users.founder.id, action: "UPDATE", entity: "STAFF", entityId: users.customer.id },
+          orderBy: { createdAt: "desc" },
+        });
+        expect(promotionActivity).toMatchObject({
+          userId: users.founder.id,
+          action: "UPDATE",
+          entity: "STAFF",
+          entityId: users.customer.id,
+          metadata: { fields: ["role"] },
+        });
         await prisma.user.update({ where: { id: users.customer.id }, data: { role: "CUSTOMER" } });
 
         const adminPromotionDenied = await administrator.patch(`/admin/staff/${users.customer.id}`).send({ role: "ADMIN" });
@@ -723,6 +755,135 @@ if (!testDatabaseUrl) {
         await prisma.user.update({ where: { id: users.customer.id }, data: { role: "CUSTOMER" } });
       }
     });
+
+    it("rolls back a customer promotion when the database rejects its activity-log actor", async () => {
+      const actor = await createPasswordTestUser("promotion-audit-failure-actor", "ADMIN");
+      const target = await prisma.user.create({
+        data: {
+          name: `${fixturePrefix} Promotion Rollback Target`,
+          email: `${fixturePrefix}-promotion-rollback@example.test`,
+          passwordHash: await hashPassword(password),
+          role: "CUSTOMER",
+        },
+        select: { id: true },
+      });
+      fixtureIds.userIds.push(target.id);
+      const administrator = await login(actor.email);
+      let markActorLocked!: () => void;
+      const actorLocked = new Promise<void>(resolve => { markActorLocked = resolve; });
+      let releaseActorDelete!: () => void;
+      const actorDeleteRelease = new Promise<void>(resolve => { releaseActorDelete = resolve; });
+      const actorDeletion = prisma.$transaction(async transaction => {
+        await transaction.$queryRaw`SELECT id FROM users WHERE id = ${actor.id} FOR UPDATE`;
+        markActorLocked();
+        await actorDeleteRelease;
+        await transaction.session.deleteMany({ where: { userId: actor.id } });
+        await transaction.activityLog.deleteMany({ where: { userId: actor.id } });
+        await transaction.user.delete({ where: { id: actor.id } });
+      }).catch(error => {
+        markActorLocked();
+        throw error;
+      });
+      await actorLocked;
+      let markTargetLocked!: () => void;
+      const targetLocked = new Promise<void>(resolve => { markTargetLocked = resolve; });
+      let releaseTargetLock!: () => void;
+      const targetLockRelease = new Promise<void>(resolve => { releaseTargetLock = resolve; });
+      const targetLock = prisma.$transaction(async transaction => {
+        await transaction.$queryRaw`SELECT id FROM users WHERE id = ${target.id} FOR UPDATE`;
+        markTargetLocked();
+        await targetLockRelease;
+      }).catch(error => {
+        markTargetLocked();
+        throw error;
+      });
+      await targetLocked;
+      let promotionFinished = false;
+      const promotion = administrator.patch(`/admin/staff/${target.id}`)
+        .send({ role: "STAFF" })
+        .then(response => {
+          promotionFinished = true;
+          return response;
+        });
+
+      try {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(promotionFinished).toBe(false);
+        releaseTargetLock();
+        await targetLock;
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(promotionFinished).toBe(false);
+      } finally {
+        releaseTargetLock();
+        await targetLock;
+        releaseActorDelete();
+        await actorDeletion;
+      }
+
+      const response = await promotion;
+      expect(response.status).toBe(500);
+      expect(response.body.error.code).toBe("INTERNAL_ERROR");
+      expect(await prisma.user.findUniqueOrThrow({
+        where: { id: target.id },
+        select: { role: true },
+      })).toEqual({ role: "CUSTOMER" });
+      expect(await prisma.activityLog.findFirst({
+        where: { userId: actor.id, action: "UPDATE", entity: "STAFF", entityId: target.id },
+      })).toBeNull();
+    }, 20_000);
+
+    it.each([
+      { description: "deactivation", change: { isActive: false } },
+      { description: "role change", change: { role: "CUSTOMER" } },
+    ] as const)("serializes Repair Booking assignment against concurrent technician $description", async ({ description, change }) => {
+      const technician = await createPasswordTestUser(`repair-assignment-${description}`, "STAFF");
+      const booking = await createRepairBooking(`race-${Date.now().toString(36)}`);
+      const administrator = await login(users.admin.email);
+      let markTechnicianLocked!: () => void;
+      const technicianLocked = new Promise<void>(resolve => { markTechnicianLocked = resolve; });
+      let releaseTechnicianLock!: () => void;
+      const technicianLockRelease = new Promise<void>(resolve => { releaseTechnicianLock = resolve; });
+      const staffChange = prisma.$transaction(async transaction => {
+        await transaction.$queryRaw`SELECT id FROM users WHERE id = ${technician.id} FOR UPDATE`;
+        markTechnicianLocked();
+        await technicianLockRelease;
+        await transaction.user.update({ where: { id: technician.id }, data: change });
+      }).catch(error => {
+        markTechnicianLocked();
+        throw error;
+      });
+      await technicianLocked;
+      let assignmentFinished = false;
+      const assignment = administrator.patch(`/admin/repair-bookings/${booking.id}/status`)
+        .send({ status: "TECHNICIAN_ASSIGNED", assigneeId: technician.id, expectedStatus: "CONFIRMED" })
+        .then(response => {
+          assignmentFinished = true;
+          return response;
+        });
+
+      try {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(assignmentFinished).toBe(false);
+      } finally {
+        releaseTechnicianLock();
+        await staffChange;
+      }
+
+      const response = await assignment;
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("INVALID_ASSIGNEE");
+      expect(await prisma.user.findUniqueOrThrow({
+        where: { id: technician.id },
+        select: { role: true, isActive: true },
+      })).toMatchObject(change);
+      expect(await prisma.repairBooking.findUniqueOrThrow({
+        where: { id: booking.id },
+        select: { status: true, assigneeId: true },
+      })).toEqual({ status: "CONFIRMED", assigneeId: null });
+      expect(await prisma.activityLog.findFirst({
+        where: { entity: "REPAIR_BOOKING", entityId: booking.id },
+      })).toBeNull();
+    }, 20_000);
 
     it("allows only Founders to create or promote Founder accounts", async () => {
       const founder = await login(users.founder.email);

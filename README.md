@@ -12,13 +12,14 @@ The repository is an npm workspace monorepo:
 ## Local development
 
 1. Install Node.js 20 or newer.
-2. Copy `apps/backend/.env.example` to `apps/backend/.env` and set `DATABASE_URL` to a MySQL database on this machine. Development mode rejects remote database hosts so a local run cannot accidentally write to production.
+2. Copy `apps/backend/.env.example` to `apps/backend/.env`. For PostgreSQL, set `DATABASE_URL` to the application connection and `DIRECT_URL` to the direct connection used for migration/schema operations; localhost examples are in the file. For MySQL/TiDB, set `DATABASE_URL` to the local MySQL-compatible connection; `DIRECT_URL` is not used. Development mode rejects remote database hosts.
 3. Install dependencies with `npm install`.
-4. Validate the Prisma schema with `npm run db:validate`.
-5. Generate the Prisma client with `npm run db:generate`.
-6. Create an empty local development database named `mobiedoor_dev`, then apply the checked-in migrations with `npm run db:deploy --workspace @mobiedoor/backend`. Never point this command at production or the existing `mobiedoor` database.
-7. After migrations, initialize the local Sell Mobile catalogue with `npm run seed:sell-mobile-catalog --workspace @mobiedoor/backend`. The seed only allows development mode and loopback MySQL databases named `mobiedoor` or `mobiedoor_dev`; it upserts catalogue, city, questionnaire, and feature-state records without creating market observations or prices.
-8. Start both applications from the repository root with `npm run dev`, or start them in separate terminals:
+4. Create an empty local development database named `mobiedoor_dev` using the selected provider.
+5. Validate and generate the matching client with provider-specific scripts: PostgreSQL uses `db:validate` and `db:generate`; MySQL/TiDB uses `db:validate:mysql` and `db:generate:mysql`.
+6. Apply checked-in migrations with `npm run db:deploy --workspace @mobiedoor/backend` for PostgreSQL or `npm run db:deploy:mysql --workspace @mobiedoor/backend` for MySQL/TiDB. Never point these commands at production.
+7. For development schema changes, use `db:migrate` for PostgreSQL or `db:migrate:mysql` for MySQL/TiDB to create migrations. The provider-specific `db:push` commands are for local development only, not production or as a substitute for checked-in migrations.
+8. The Sell Mobile catalogue seed is optional and MySQL-only: `npm run seed:sell-mobile-catalog --workspace @mobiedoor/backend`. It accepts only development-mode loopback MySQL databases named `mobiedoor` or `mobiedoor_dev`. PostgreSQL setup does not run this seed.
+9. Start both applications from the repository root with `npm run dev`, or start them in separate terminals:
 
    ```powershell
    npm run dev --workspace @mobiedoor/backend
@@ -45,11 +46,17 @@ Phase 4C-2 is excluded from this consolidated release and remains deferred. It p
 
 **Do not change the currently deployed Render or Vercel environment variables for this release.**
 
+The production application provider is Neon PostgreSQL 18.7. For the separately authorized deployment, configure `DATABASE_URL` as the application connection and `DIRECT_URL` as the direct PostgreSQL connection for Prisma migration/schema operations. Set both only through the approved Render secret-management process; do not place connection URLs or credentials in this repository.
+
+The legacy TiDB Serverless 8.5.3 migration workflow is manually gated and uses the MySQL Prisma configuration. It is not the Render application provider and must not be used for application builds or deployment.
+
 Backend production values required by application startup are:
 
 - `DATABASE_URL`
 - `FRONTEND_URL`
 - `NODE_ENV`
+
+`DIRECT_URL` is required for PostgreSQL migration/schema operations, not normal application queries. To enable Repair Booking owner notifications, configure `REPAIR_BOOKING_NOTIFICATION_EMAIL`, `RESEND_API_KEY`, and `INQUIRY_NOTIFICATION_FROM` through the approved secret-management process. The owner inbox remains optional at startup; notifications are unavailable when any of these settings is missing. `INQUIRY_NOTIFICATION_FROM` is the shared sender address and does not change the existing inquiry-notification recipient. Delivery failures after booking persistence are logged without failing the booking response, and no automatic retry is available.
 
 `PORT` is supplied by Render and defaults to `4000` for local runs.
 
@@ -74,9 +81,11 @@ Production image uploads also require `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_K
 
 The Vercel frontend sends production API requests through the same-origin `/api` external rewrite to the Render backend. The rewrite removes `/api` before forwarding to Express, matching the Vite development proxy. Set the Vercel project's Production environment variable `VITE_API_URL` to exactly `/api`; production builds fail if it is missing or set to another value. Local development uses the same `/api` base through the Vite proxy configured in `apps/frontend/vite.config.ts`; only public API origins belong in `VITE_` variables.
 
-Sessions are persisted in Prisma/MySQL and use an `HttpOnly` cookie at `/`. Local development uses `SameSite=Lax`; production uses `SameSite=None; Secure`. Production requires HTTPS. State-changing requests must include the configured frontend `Origin`; requests from other origins, or production requests without an origin, are rejected to protect cookie-authenticated operations from CSRF.
+Sessions are persisted through Prisma using the configured provider and use an `HttpOnly` cookie at `/`. Local development uses `SameSite=Lax`; production uses `SameSite=None; Secure`. Production requires HTTPS. State-changing requests must include the configured frontend `Origin`; requests from other origins, or production requests without an origin, are rejected to protect cookie-authenticated operations from CSRF.
 
 The backend handles `SIGTERM` and `SIGINT`, stops accepting new requests, waits up to 10 seconds for active requests, disconnects Prisma, and then completes shutdown. Hosting platforms should send `SIGTERM` during graceful replacement. Rate limits use express-rate-limit's process-local `MemoryStore`, which periodically expires inactive keys but has no hard key-count cap. This is retained for the current single-instance Render Free deployment; assess memory growth under unusually high unique-IP traffic, and use a shared store before running multiple backend instances.
+
+Repair Booking and enquiry CSV and XLSX exports are capped at 1,000 matching records per request. Larger exports return HTTP 413; apply filters to reduce the result set. This bound limits database results and in-memory XLSX generation size.
 
 This consolidated release preserves Express/rate-limit behavior compatible with the current production `TRUST_PROXY=1` configuration. Phase 4C-2's dedicated resolver and origin-secret authentication are excluded.
 
@@ -90,7 +99,7 @@ For another static host, configure its equivalent “all application routes to `
 
 ## Product prices and images
 
-Product `priceInPaise` and `originalPriceInPaise` are integer paise in MySQL and in backend API payloads. The admin editor accepts INR, converts it to paise before submission, and displays stored paise as INR. Original price must exceed selling price to display a discount. No existing product values are converted or rewritten by this change; review legacy records before any future data migration.
+Product `priceInPaise` and `originalPriceInPaise` are integer paise in both provider schemas and in backend API payloads. The admin editor accepts INR, converts it to paise before submission, and displays stored paise as INR. Original price must exceed selling price to display a discount. No existing product values are converted or rewritten by this change; review legacy records before any future data migration.
 
 Product images are uploaded directly from memory to Cloudinary with a 30-second request timeout; there is no local filesystem fallback. Because a successful upload can be abandoned before the product is saved, a future cleanup should first list Cloudinary assets in `mobiedoor/products`, wait at least 30 days, and compare each asset URL/public ID against every product's `imageUrls`. Start with a dry run and delete only confirmed unreferenced assets. No automatic or destructive cleanup is enabled.
 
@@ -192,22 +201,23 @@ Run the current checks with:
 ```powershell
 npm run db:validate
 npm run db:generate
+npm run db:validate:mysql
+npm run db:generate:mysql
 npm run typecheck
 npm run build
 npm run test --workspace @mobiedoor/backend
 ```
 
-Backend tests cover public API contracts, validation, database-backed health, unauthenticated access, and Founder/Admin/Staff authorization gates. Frontend price tests cover INR/paise conversion, formatted INR display, and discount calculation with `npm test --workspace @mobiedoor/frontend`. The admin UI does not display passwords or session tokens. For end-to-end authenticated testing, provision a non-production test account in a separate database and use the login flow; never use production credentials or data.
+The Prisma validation and generation commands are provider-specific and do not connect to a database. Backend unit tests cover mocked API contracts, validation, health/readiness responses, unauthenticated access, and Founder/Admin/Staff authorization gates. Database integration tests are separate and require an explicitly configured disposable test database. Frontend price tests cover INR/paise conversion, formatted INR display, and discount calculation with `npm test --workspace @mobiedoor/frontend`. The admin UI does not display passwords or session tokens. For end-to-end authenticated testing, provision a non-production test account in a separate database and use the login flow; never use production credentials or data.
 
 The endpoint checks should be run with the backend started via `npm run dev --workspace @mobiedoor/backend`. The frontend product catalogue and product details use the live API; contact, trade-in, and partnership forms display success only after the backend returns a `201` response.
 
 ## Current limitations
 
-- Authenticated database integration tests are available through `npm run test:integration --workspace @mobiedoor/backend`. They require a valid, explicit loopback MySQL `TEST_DATABASE_URL` pointing exactly to `mobiedoor_test`, fail fast otherwise, and never fall back to `DATABASE_URL`.
+- Authenticated database integration tests are available through `npm run test:integration --workspace @mobiedoor/backend`. They require a valid, explicit loopback MySQL or PostgreSQL `TEST_DATABASE_URL` pointing exactly to `mobiedoor_test` or `mobedoor_feature_test`, fail fast otherwise, and never fall back to `DATABASE_URL`.
 - Analytics are intentionally limited to real aggregate counts and relative bars from dashboard metrics; no time-series reporting exists yet.
 - Product categories retain the legacy string field for catalogue compatibility. Managed categories are stored separately and merged into the public category response.
 - A Founder/Admin account must be provisioned manually; no default password or seeded account is created.
-- Deployment still requires a managed MySQL instance, a production `DATABASE_URL`, a restricted `FRONTEND_URL`, HTTPS, and secure production cookies.
 - Product images are uploaded through the authenticated Founder/Admin-only Cloudinary endpoint. The backend accepts only HTTPS URLs hosted by `res.cloudinary.com` when saving products. Existing records containing legacy localhost upload URLs must be re-uploaded from the admin product editor; no database reset or destructive migration is required.
 - Production still requires managed database backups, restore testing, structured log collection, uptime monitoring, and a controlled `prisma migrate deploy` release step. Do not use `prisma db push` in production.
 - Proxy rollback for this release restores the previously deployed configuration and backend revision: `TRUST_PROXY=1` and no deployed `ORIGIN_SECRET`. The consolidated release itself is compatible with that configuration.
@@ -216,18 +226,31 @@ Never commit `.env` files or real credentials.
 
 ## Isolated integration-test database
 
-Integration tests must use a separate, non-production MySQL database. The test suite does not infer or reuse `apps/backend/.env`; it requires `TEST_DATABASE_URL` and verifies the URL before importing the application or Prisma client. Do not use a development or production customer database.
+Integration tests must use a separate, non-production MySQL or PostgreSQL database. The test suite does not infer or reuse `apps/backend/.env`; it requires `TEST_DATABASE_URL` and verifies the URL before importing the application or Prisma client. Do not use a development or production customer database.
 
-1. Create an empty MySQL database and test-only database user, for example `mobiedoor_test`. Do not grant the test user access to `mobiedoor`.
-2. Copy `apps/backend/.env.test.example` to a local, ignored `.env.test` file and replace the placeholder URL. Never commit that file.
+1. Create an empty disposable database and test-only credentials for the selected provider. For MySQL, use a database/user such as `mobiedoor_test`; do not grant the test user access to `mobiedoor`. For PostgreSQL, create an empty `mobiedoor_test` database and a separate test role with access only to that database.
+2. Copy `apps/backend/.env.test.example` to a local, ignored `.env.test` file and replace the placeholder with the selected provider's test URL. For PostgreSQL, set `DATABASE_URL` and `DIRECT_URL` to the same disposable local test database. Never commit that file.
 3. In PowerShell, set the URL only for the current process:
 
 ```powershell
 $env:TEST_DATABASE_URL = "mysql://test_user:test_password@localhost:3306/mobiedoor_test"
 $env:DATABASE_URL = $env:TEST_DATABASE_URL
-npm run db:deploy --workspace @mobiedoor/backend
+npm run db:generate:mysql --workspace @mobiedoor/backend
+npm run db:deploy:mysql --workspace @mobiedoor/backend
 npm run test:integration --workspace @mobiedoor/backend
 Remove-Item Env:TEST_DATABASE_URL, Env:DATABASE_URL
+```
+
+For PostgreSQL, set all three URLs to the same disposable localhost test database. `DATABASE_URL` is the application connection and `DIRECT_URL` is Prisma's direct migration/schema connection:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://test_user:test_password@localhost:5432/mobiedoor_test"
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+$env:DIRECT_URL = $env:TEST_DATABASE_URL
+npm run db:generate --workspace @mobiedoor/backend
+npm run db:deploy --workspace @mobiedoor/backend
+npm run test:integration --workspace @mobiedoor/backend
+Remove-Item Env:TEST_DATABASE_URL, Env:DATABASE_URL, Env:DIRECT_URL
 ```
 
 The migration command above targets only the explicitly supplied test database. It must not be run with the development `.env` URL. The integration suite uses unique fixture email/product prefixes, never prints passwords or URLs, and removes only records it created. If the test URL is missing or unsafe, the command fails before Prisma/server initialization and no database operation is attempted.

@@ -39,6 +39,8 @@ describe("frontend origin configuration", () => {
       CLOUDINARY_CLOUD_NAME: "test-cloud",
       CLOUDINARY_API_KEY: "test-key",
       CLOUDINARY_API_SECRET: "test-secret",
+      RESEND_API_KEY: "test-resend-key",
+      INQUIRY_NOTIFICATION_FROM: "notifications@example.test",
       DOTENV_CONFIG_PATH: join(tmpdir(), `mobiedoor-missing-${process.pid}.env`),
     });
 

@@ -10,18 +10,19 @@ import { fileTypeFromBuffer } from "file-type";
 import { imageSize } from "image-size";
 import { z } from "zod";
 import { Prisma, ProductAvailability, UserRole } from "@prisma/client";
+import type { DatabaseProvider } from "./database-url-validation.js";
 import { prisma } from "./lib/prisma.js";
 import { cleanupExpiredSessions, clearSessionCookie, createSessionInTransaction, destroySession, hashPassword, loadUser, normalizeEmail, recordActivity, requireAuth, requireRoles, setSessionCookie, verifyPassword } from "./auth.js";
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 import { sendOwnerRepairBookingNotification, type OwnerRepairBookingNotification } from "./repair-booking-notifications.js";
-import { createRepairBookingCsv, createRepairBookingXlsx } from "./repair-booking-export.js";
+import { createRepairBookingCsv, createRepairBookingXlsx, MAX_REPAIR_BOOKING_EXPORT_ROWS } from "./repair-booking-export.js";
 import { ResendApiError, sendOwnerInquiryNotification, type InquiryCategory, type OwnerInquiryNotification } from "./inquiry-notifications.js";
 import { sellMobileRouter } from "./sell-mobile/router.js";
 import { configureSellMobileSmsProvider } from "./sell-mobile/provider-adapters.js";
 import { Msg91SellMobileSmsProvider } from "./sell-mobile/msg91-sms-provider.js";
 import { HttpAiMarketValuationProvider, configureAiMarketValuationProvider } from "./sell-mobile/ai-market-valuation.js";
-import { createEnquiryCsv, createEnquiryXlsx, type EnquiryExportRow } from "./enquiry-export.js";
+import { createEnquiryCsv, createEnquiryXlsx, MAX_ENQUIRY_EXPORT_ROWS, type EnquiryExportRow } from "./enquiry-export.js";
 
 const app = express();
 app.set("trust proxy", config.trustProxy);
@@ -47,6 +48,7 @@ const MAX_DATABASE_PRICE_IN_PAISE = 2_147_483_647;
 const MAX_DATABASE_STOCK_QUANTITY = 2_147_483_647;
 const CLOUDINARY_UPLOAD_TIMEOUT_MS = 30_000;
 const adminRoles = [UserRole.FOUNDER, UserRole.ADMIN];
+const operationalStaffRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN, UserRole.STAFF];
 
 export function isCloudinaryImageUrl(value: string) {
   try {
@@ -96,6 +98,23 @@ export function getDatabaseUnavailableCode(error: unknown) {
     if (error.code === "P2024") return "DATABASE_UNAVAILABLE";
   }
   return undefined;
+}
+
+export function getReadinessTablesQuery(provider: DatabaseProvider) {
+  const schemaFunction = provider === "postgresql" ? Prisma.raw("current_schema()") : Prisma.raw("DATABASE()");
+  return Prisma.sql`
+    SELECT table_name AS "tableName"
+    FROM information_schema.tables
+    WHERE table_schema = ${schemaFunction}
+      AND table_name IN (
+        'sell_mobile_brands',
+        'sell_mobile_models',
+        'sell_mobile_variants',
+        'sell_mobile_cities',
+        'sell_mobile_questionnaire_versions',
+        'sell_mobile_feature_state'
+      )
+  `;
 }
 
 export async function retryPrismaRead<T>(operation: () => Promise<T>, attempts = 2): Promise<T> {
@@ -152,6 +171,10 @@ export function validateFutureRepairAppointment(dateValue: string, timeValue: st
 
 export function generateRepairBookingReference() {
   return `MB-RP-${randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase()}`;
+}
+
+export function canonicalizeRepairIdempotencyKey(value: string) {
+  return value.toLowerCase();
 }
 
 const publicProductSelect = {
@@ -221,8 +244,11 @@ const repairBookingCreateSchema = z.object({
   customerAddress: z.string().trim().min(10).max(500),
   preferredAppointmentDate: z.string().trim(),
   preferredAppointmentTime: z.string().trim(),
+  idempotencyKey: z.string().trim().min(16).max(128).regex(/^[A-Za-z0-9._~-]+$/).transform(canonicalizeRepairIdempotencyKey).optional(),
 }).superRefine((input, context) => {
   if (!normalizeIndianMobile(input.phoneNumber)) context.addIssue({ code: z.ZodIssueCode.custom, path: ["phoneNumber"], message: "Enter a valid Indian mobile number." });
+});
+const repairBookingCreateWithFutureAppointmentSchema = repairBookingCreateSchema.superRefine((input, context) => {
   if (!validateFutureRepairAppointment(input.preferredAppointmentDate, input.preferredAppointmentTime)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["preferredAppointmentDate"], message: "Choose a valid future appointment date and time." });
   }
@@ -231,6 +257,7 @@ const repairBookingStatusSchema = z.object({
   status: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]),
   adminNotes: z.string().trim().max(5000).optional(),
   expectedStatus: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]).optional(),
+  assigneeId: z.string().trim().min(1).max(64).nullable().optional(),
 });
 const repairBookingFilterSchema = z.object({
   status: z.enum(["PENDING", "CONFIRMED", "TECHNICIAN_ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "REJECTED"]).optional(),
@@ -318,19 +345,9 @@ app.get("/live", (_request, response) => {
 app.get("/ready", async (_request, response, next) => {
   try {
     await retryPrismaRead(() => prisma.$queryRaw`SELECT 1`);
-    const tables = await prisma.$queryRaw<Array<{ tableName: string }>>`
-      SELECT TABLE_NAME AS tableName
-      FROM information_schema.TABLES
-      WHERE TABLE_SCHEMA = DATABASE()
-        AND TABLE_NAME IN (
-          'sell_mobile_brands',
-          'sell_mobile_models',
-          'sell_mobile_variants',
-          'sell_mobile_cities',
-          'sell_mobile_questionnaire_versions',
-          'sell_mobile_feature_state'
-        )
-    `;
+    const tables = await prisma.$queryRaw<Array<{ tableName: string }>>(
+      getReadinessTablesQuery(config.databaseProvider),
+    );
     if (tables.length !== 6) {
       logger.error("Sell Mobile database schema is not ready", undefined, {
         missingTableCount: 6 - tables.length,
@@ -484,6 +501,8 @@ const repairStatusTransitions: Record<string, ReadonlySet<string>> = {
 const repairBookingAdminDetailSelect = {
   id: true,
   bookingReference: true,
+  assigneeId: true,
+  assignee: { select: { id: true, name: true, role: true } },
   customerName: true,
   phoneNumber: true,
   deviceBrand: true,
@@ -517,7 +536,13 @@ function getRepairBookingWhere(query: z.infer<typeof repairBookingFilterSchema>)
 }
 async function notifyRepairBookingOwner(booking: OwnerRepairBookingNotification) {
   try {
-    await sendOwnerRepairBookingNotification(booking);
+    const result = await sendOwnerRepairBookingNotification(booking);
+    if (result === "not-configured") {
+      logger.error("Owner repair booking notification is not configured", undefined, {
+        bookingId: booking.id,
+        bookingReference: booking.bookingReference,
+      });
+    }
   } catch {
     logger.error("Owner repair booking notification failed after booking persistence", undefined, {
       bookingId: booking.id,
@@ -525,6 +550,69 @@ async function notifyRepairBookingOwner(booking: OwnerRepairBookingNotification)
     });
   }
 }
+
+export function fingerprintRepairBookingPayload(input: z.infer<typeof repairBookingCreateSchema>, customerUserId: string | null) {
+  return createHash("sha256").update(JSON.stringify({
+    customerUserId,
+    customerName: input.customerName,
+    phoneNumber: normalizeIndianMobile(input.phoneNumber),
+    deviceBrand: input.deviceBrand,
+    deviceModel: input.deviceModel,
+    repairIssue: input.repairIssue,
+    issueDescription: input.issueDescription ?? null,
+    customerAddress: input.customerAddress,
+    preferredAppointmentDate: input.preferredAppointmentDate,
+    preferredAppointmentTime: input.preferredAppointmentTime,
+  })).digest("hex");
+}
+
+function getPrismaUniqueConstraintTargets(error: Prisma.PrismaClientKnownRequestError) {
+  const target = error.meta?.target;
+  const values = Array.isArray(target) ? target : typeof target === "string" ? [target] : [];
+  return values.map(value => String(value).trim()).filter(Boolean);
+}
+
+function isRepairIdempotencyUniqueConstraint(error: Prisma.PrismaClientKnownRequestError) {
+  const targets = getPrismaUniqueConstraintTargets(error);
+  return targets.length === 1 && [
+    "idempotencyKey",
+    "idempotency_key",
+    "repair_bookings_idempotency_key_key",
+  ].includes(targets[0]);
+}
+
+function toRepairBookingResponse(booking: {
+  id: string;
+  bookingReference: string;
+  customerName: string;
+  phoneNumber: string;
+  deviceBrand: string;
+  deviceModel: string;
+  repairIssue: string;
+  issueDescription: string | null;
+  customerAddress: string;
+  preferredAppointmentDate: Date;
+  preferredAppointmentTime: string;
+  status: string;
+  createdAt: Date;
+}, status = booking.status) {
+  return {
+    id: booking.id,
+    bookingReference: booking.bookingReference,
+    customerName: booking.customerName,
+    phoneNumber: booking.phoneNumber,
+    deviceBrand: booking.deviceBrand,
+    deviceModel: booking.deviceModel,
+    repairIssue: booking.repairIssue,
+    issueDescription: booking.issueDescription,
+    customerAddress: booking.customerAddress,
+    preferredAppointmentDate: booking.preferredAppointmentDate,
+    preferredAppointmentTime: booking.preferredAppointmentTime,
+    status,
+    createdAt: booking.createdAt,
+  };
+}
+
 app.post("/repair-bookings", publicMutationLimiter, async (request, response, next) => {
   try {
     const input = repairBookingCreateSchema.parse(request.body);
@@ -534,13 +622,59 @@ app.post("/repair-bookings", publicMutationLimiter, async (request, response, ne
       return;
     }
     const authenticatedUser = await loadUser(request);
+    const customerUserId = authenticatedUser?.role === "CUSTOMER" ? authenticatedUser.id : null;
+    const headerKey = request.get("Idempotency-Key");
+    const idempotencyKey = headerKey
+      ? z.string().trim().min(16).max(128).regex(/^[A-Za-z0-9._~-]+$/).transform(canonicalizeRepairIdempotencyKey).parse(headerKey)
+      : input.idempotencyKey;
+    const payloadHash = idempotencyKey
+      ? fingerprintRepairBookingPayload({ ...input, phoneNumber }, customerUserId)
+      : null;
+
+    if (idempotencyKey) {
+      const prior = await prisma.repairBooking.findUnique({
+        where: { idempotencyKey },
+        select: {
+          id: true,
+          bookingReference: true,
+          customerName: true,
+          phoneNumber: true,
+          deviceBrand: true,
+          deviceModel: true,
+          repairIssue: true,
+          issueDescription: true,
+          customerAddress: true,
+          preferredAppointmentDate: true,
+          preferredAppointmentTime: true,
+          status: true,
+          createdAt: true,
+          payloadHash: true,
+          customerUserId: true,
+        },
+      });
+      if (prior) {
+        if (prior.customerUserId !== customerUserId || prior.payloadHash !== payloadHash) {
+          response.status(409).json({
+            error: { code: "IDEMPOTENCY_CONFLICT", message: "This booking key was already used for different details." },
+          });
+          return;
+        }
+        response.status(201).json({ data: toRepairBookingResponse(prior, "PENDING"), message: "Your repair booking has been received." });
+        return;
+      }
+    }
+
+    repairBookingCreateWithFutureAppointmentSchema.parse(input);
+
     let data: (OwnerRepairBookingNotification & { status: string; createdAt: Date; issueDescription: string | null }) | undefined;
+    let shouldNotifyOwner = true;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         data = await prisma.repairBooking.create({
           data: {
             bookingReference: generateRepairBookingReference(),
-            customerUserId: authenticatedUser?.role === "CUSTOMER" ? authenticatedUser.id : undefined,
+            customerUserId: customerUserId ?? undefined,
+            ...(idempotencyKey ? { idempotencyKey, payloadHash } : {}),
             customerName: input.customerName,
             phoneNumber,
             deviceBrand: input.deviceBrand,
@@ -570,14 +704,46 @@ app.post("/repair-bookings", publicMutationLimiter, async (request, response, ne
         break;
       } catch (error) {
         if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+        if (idempotencyKey && isRepairIdempotencyUniqueConstraint(error)) {
+          const existing = await prisma.repairBooking.findUnique({
+            where: { idempotencyKey },
+            select: {
+              id: true,
+              bookingReference: true,
+              customerName: true,
+              phoneNumber: true,
+              deviceBrand: true,
+              deviceModel: true,
+              repairIssue: true,
+              issueDescription: true,
+              customerAddress: true,
+              preferredAppointmentDate: true,
+              preferredAppointmentTime: true,
+              status: true,
+              createdAt: true,
+              payloadHash: true,
+              customerUserId: true,
+            },
+          });
+          if (!existing) throw error;
+          if (existing.customerUserId !== customerUserId || existing.payloadHash !== payloadHash) {
+            response.status(409).json({
+              error: { code: "IDEMPOTENCY_CONFLICT", message: "This booking key was already used for different details." },
+            });
+            return;
+          }
+          data = { ...existing, status: "PENDING" };
+          shouldNotifyOwner = false;
+          break;
+        }
       }
     }
     if (!data) {
       response.status(409).json({ error: { code: "BOOKING_REFERENCE_CONFLICT", message: "Could not generate a unique booking reference. Please try again." } });
       return;
     }
-    await notifyRepairBookingOwner(data);
-    response.status(201).json({ data, message: "Your repair booking has been received." });
+    if (shouldNotifyOwner) await notifyRepairBookingOwner(data);
+    response.status(201).json({ data: toRepairBookingResponse(data), message: "Your repair booking has been received." });
   } catch (error) { next(error); }
 });
 app.get("/admin/repair-bookings", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
@@ -590,7 +756,7 @@ app.get("/admin/repair-bookings", requireAuth, requireRoles(...adminRoles), asyn
     const [rows, total] = await prisma.$transaction([
       prisma.repairBooking.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (query.page - 1) * query.limit,
         take: query.limit,
         select: {
@@ -609,7 +775,8 @@ app.get("/admin/repair-bookings/export", requireAuth, requireRoles(...adminRoles
     const query = repairBookingFilterSchema.extend({ format: z.enum(["csv", "xlsx"]).default("csv") }).parse(request.query);
     const bookings = await prisma.repairBooking.findMany({
       where: getRepairBookingWhere(query),
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: MAX_REPAIR_BOOKING_EXPORT_ROWS + 1,
       select: {
         bookingReference: true, customerName: true, phoneNumber: true, deviceBrand: true,
         deviceModel: true, repairIssue: true, issueDescription: true, customerAddress: true,
@@ -617,6 +784,15 @@ app.get("/admin/repair-bookings/export", requireAuth, requireRoles(...adminRoles
         createdAt: true, updatedAt: true,
       },
     });
+    if (bookings.length > MAX_REPAIR_BOOKING_EXPORT_ROWS) {
+      response.status(413).json({
+        error: {
+          code: "EXPORT_LIMIT_EXCEEDED",
+          message: `Repair booking exports are limited to ${MAX_REPAIR_BOOKING_EXPORT_ROWS} records. Add filters and try again.`,
+        },
+      });
+      return;
+    }
     const filename = `repair-requests-${new Date().toISOString().slice(0, 10)}.${query.format}`;
     if (query.format === "csv") {
       response.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -650,14 +826,41 @@ app.patch("/admin/repair-bookings/:identifier/status", requireAuth, requireRoles
     const outcome = await prisma.$transaction(async transaction => {
       const current = await transaction.repairBooking.findFirst({
         where: { OR: [{ id: identifier }, { bookingReference: identifier }] },
-        select: { id: true, status: true },
+        select: { id: true, status: true, assigneeId: true },
       });
       if (!current) return { kind: "not_found" as const };
       if (input.expectedStatus && input.expectedStatus !== current.status) return { kind: "conflict" as const };
       if (!repairStatusTransitions[current.status]?.has(input.status)) return { kind: "invalid_transition" as const };
+      if (input.assigneeId !== undefined && input.status !== "TECHNICIAN_ASSIGNED") {
+        return { kind: "invalid_assignee" as const };
+      }
+      const assigneeId = input.assigneeId !== undefined ? input.assigneeId : current.assigneeId;
+      if (input.status === "TECHNICIAN_ASSIGNED" && !assigneeId) {
+        return { kind: "invalid_assignee" as const };
+      }
+      if (assigneeId && (input.assigneeId !== undefined || current.status !== "TECHNICIAN_ASSIGNED")) {
+        const lockedAssignees = await transaction.$queryRaw<Array<{
+          id: string;
+          role: UserRole;
+          is_active: boolean | number;
+        }>>`
+          SELECT id, role, is_active
+          FROM users
+          WHERE id = ${assigneeId}
+          FOR UPDATE
+        `;
+        const assignee = lockedAssignees[0];
+        if (!assignee || !Boolean(assignee.is_active) || !operationalStaffRoles.includes(assignee.role)) {
+          return { kind: "invalid_assignee" as const };
+        }
+      }
       const updatedCount = await transaction.repairBooking.updateMany({
         where: { id: current.id, status: current.status },
-        data: { status: input.status, adminNotes: input.adminNotes },
+        data: {
+          status: input.status,
+          adminNotes: input.adminNotes,
+          ...(input.status === "TECHNICIAN_ASSIGNED" ? { assigneeId } : {}),
+        },
       });
       if (updatedCount.count !== 1) return { kind: "conflict" as const };
       await transaction.activityLog.create({
@@ -666,7 +869,13 @@ app.patch("/admin/repair-bookings/:identifier/status", requireAuth, requireRoles
           action: "UPDATE_STATUS",
           entity: "REPAIR_BOOKING",
           entityId: current.id,
-          metadata: { previousStatus: current.status, newStatus: input.status, administratorId: request.user!.id, timestamp: new Date().toISOString() },
+          metadata: {
+            previousStatus: current.status,
+            newStatus: input.status,
+            administratorId: request.user!.id,
+            timestamp: new Date().toISOString(),
+            ...(input.status === "TECHNICIAN_ASSIGNED" ? { assignedTechnicianId: assigneeId } : {}),
+          },
           createdAt: new Date(),
         },
       });
@@ -682,6 +891,10 @@ app.patch("/admin/repair-bookings/:identifier/status", requireAuth, requireRoles
     }
     if (outcome.kind === "invalid_transition") {
       response.status(400).json({ error: { code: "INVALID_STATUS_TRANSITION", message: "This booking status transition is not allowed." } });
+      return;
+    }
+    if (outcome.kind === "invalid_assignee") {
+      response.status(400).json({ error: { code: "INVALID_ASSIGNEE", message: "Choose an active STAFF, ADMIN, or FOUNDER assignee." } });
       return;
     }
     const booking = await prisma.repairBooking.findUnique({ where: { id: outcome.id }, select: repairBookingAdminDetailSelect });
@@ -726,7 +939,7 @@ app.post("/auth/login", loginRequestLimiter, async (request, response, next) => 
         passwordHash: string;
         isActive: boolean;
       }>>`
-        SELECT id, name, email, role, password_hash AS passwordHash, is_active AS isActive
+        SELECT id, name, email, role, password_hash AS "passwordHash", is_active AS "isActive"
         FROM users
         WHERE id = ${user.id}
         FOR UPDATE
@@ -963,7 +1176,7 @@ app.get("/admin/dashboard", requireAuth, requireRoles(...adminRoles, UserRole.ST
           prisma.repairBooking.count({ where: { status: "COMPLETED" } }),
           prisma.repairBooking.findMany({
             take: 5,
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             select: {
               bookingReference: true,
               deviceBrand: true,
@@ -1229,7 +1442,8 @@ async function getEnquiryExportRows(type: "contact" | "trade" | "partnership", s
   if (type === "contact") {
     const rows = await prisma.contactEnquiry.findMany({
       where: { ...statusWhere, ...(search ? { OR: [{ name: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: MAX_ENQUIRY_EXPORT_ROWS + 1,
     });
     return rows.map(row => ({
       ID: row.id, Category: "General contact", Name: row.name, Email: row.email, "Phone number": row.phoneNumber,
@@ -1240,7 +1454,8 @@ async function getEnquiryExportRows(type: "contact" | "trade" | "partnership", s
   if (type === "trade") {
     const rows = await prisma.tradeInEnquiry.findMany({
       where: { ...statusWhere, ...(search ? { OR: [{ customerName: { contains: search } }, { email: { contains: search } }, { deviceModel: { contains: search } }] } : {}) },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: MAX_ENQUIRY_EXPORT_ROWS + 1,
     });
     return rows.map(row => ({
       ID: row.id, Category: "Trade-in", Name: row.customerName, Email: row.email ?? "", "Phone number": row.phoneNumber,
@@ -1251,7 +1466,8 @@ async function getEnquiryExportRows(type: "contact" | "trade" | "partnership", s
   }
   const rows = await prisma.partnershipEnquiry.findMany({
     where: { ...statusWhere, ...(search ? { OR: [{ companyName: { contains: search } }, { contactName: { contains: search } }, { email: { contains: search } }, { message: { contains: search } }] } : {}) },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: MAX_ENQUIRY_EXPORT_ROWS + 1,
   });
   return rows.map(row => ({
     ID: row.id, Category: "Partnership", Name: row.contactName, Email: row.email, "Phone number": row.phoneNumber,
@@ -1269,6 +1485,15 @@ app.get("/admin/enquiries/export", requireAuth, requireRoles(...adminRoles), asy
       search: z.string().trim().max(100).optional(),
     }).parse(request.query);
     const rows = await getEnquiryExportRows(query.queue, query.status, query.search);
+    if (rows.length > MAX_ENQUIRY_EXPORT_ROWS) {
+      response.status(413).json({
+        error: {
+          code: "EXPORT_LIMIT_EXCEEDED",
+          message: `Enquiry exports are limited to ${MAX_ENQUIRY_EXPORT_ROWS} records. Add filters and try again.`,
+        },
+      });
+      return;
+    }
     const filename = `${query.queue}-enquiries-${new Date().toISOString().slice(0, 10)}.${query.format}`;
     if (query.format === "csv") {
       response.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -1385,7 +1610,6 @@ async function deleteContactEnquiries(request: express.Request, response: expres
 }
 
 const staffSelect = { id: true, name: true, email: true, role: true, isActive: true, createdAt: true } as const;
-const operationalStaffRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN, UserRole.STAFF];
 const managedAccountRoles: UserRole[] = [...operationalStaffRoles, UserRole.CUSTOMER];
 const privilegedRoles: UserRole[] = [UserRole.FOUNDER, UserRole.ADMIN];
 app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (request, response, next) => {
@@ -1393,6 +1617,7 @@ app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (request
     const query = z.object({
       role: z.enum(["CUSTOMER"]).optional(),
       search: z.string().trim().max(100).optional(),
+      available: z.enum(["true"]).optional(),
     }).parse(request.query);
     if (query.role === "CUSTOMER" && (!query.search || query.search.length < 2)) {
       response.status(400).json({ error: { code: "CUSTOMER_SEARCH_REQUIRED", message: "Enter at least two characters to search customer accounts." } });
@@ -1409,7 +1634,9 @@ app.get("/admin/staff", requireAuth, requireRoles(...adminRoles), async (request
             { email: { contains: query.search } },
           ],
         }
-        : { role: { in: operationalStaffRoles } },
+        : query.available === "true"
+          ? { role: { in: operationalStaffRoles }, isActive: true }
+          : { role: { in: operationalStaffRoles } },
       orderBy: { createdAt: "desc" },
       ...(customerSearch ? { take: 50 } : {}),
       select: staffSelect,
@@ -1458,10 +1685,15 @@ app.patch("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMut
     const userId = getParam(request, "id");
     const passwordHash = password ? await hashPassword(password) : undefined;
     const user = await prisma.$transaction(async transaction => {
-      const current = await transaction.user.findUnique({
-        where: { id: userId },
-        select: { role: true, isActive: true },
-      });
+      const lockedRows = await transaction.$queryRaw<Array<{ role: UserRole; isActive: boolean | number }>>`
+        SELECT role, is_active AS "isActive"
+        FROM users
+        WHERE id = ${userId}
+        FOR UPDATE
+      `;
+      const current = lockedRows[0]
+        ? { role: lockedRows[0].role, isActive: Boolean(lockedRows[0].isActive) }
+        : null;
       if (current?.role === UserRole.FOUNDER && request.user!.role !== UserRole.FOUNDER) {
         throw new StaffManagementError(403, "FOUNDER_PROTECTED", "Founder accounts cannot be changed through staff management.");
       }
@@ -1532,7 +1764,7 @@ app.delete("/admin/staff/:id", requireAuth, requireRoles(...adminRoles), adminMu
     const userId = getParam(request, "id");
     const outcome = await prisma.$transaction(async transaction => {
       const [lockedUser] = await transaction.$queryRaw<Array<{ role: UserRole; isActive: boolean | number }>>`
-        SELECT role, is_active AS isActive
+        SELECT role, is_active AS "isActive"
         FROM users
         WHERE id = ${userId}
         FOR UPDATE

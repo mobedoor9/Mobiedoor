@@ -22,4 +22,22 @@ describe("structured error logging", () => {
     expect(entry.attemptedSecret).toBe("secret=[redacted]");
     output.mockRestore();
   });
+
+  it("redacts MySQL and PostgreSQL connection URLs", () => {
+    const output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      logger.error(
+        "Database connection failed",
+        new Error("mysql://mysql-user:mysql-secret@db.example postgresql://pg-user:pg-secret@db.example"),
+      );
+
+      const entry = JSON.parse(String(output.mock.calls[0][0])) as Record<string, unknown>;
+      expect(entry.errorMessage).toBe("[database-url redacted] [database-url redacted]");
+      expect(JSON.stringify(entry)).not.toContain("mysql-secret");
+      expect(JSON.stringify(entry)).not.toContain("pg-secret");
+    } finally {
+      output.mockRestore();
+    }
+  });
 });
